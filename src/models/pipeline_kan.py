@@ -17,6 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
 from src.models.kan_config import build_kan
 from src.features.extract import (
     extract_from_file,
+    record_from_filename,
     extract_features,
     load_signal_with_structure,
     FS,
@@ -34,7 +35,7 @@ def build_dataset(root_dir, fs=FS):
     Usa todos os núcleos da CPU (ProcessPoolExecutor). A ordem é determinística
     (classes e arquivos ordenados), então o resultado é igual ao sequencial.
     """
-    X, y = [], []
+    X, y, recs = [], [], []
     skipped = 0
     erros = []
 
@@ -47,7 +48,8 @@ def build_dataset(root_dir, fs=FS):
             tarefas  = [(os.path.join(class_path, f), fs) for f in arquivos]
 
             loaded = 0
-            for feat, erro in pool.map(extract_from_file, tarefas, chunksize=64):
+            resultados = pool.map(extract_from_file, tarefas, chunksize=64)
+            for nome, (feat, erro) in zip(arquivos, resultados):
                 if feat is None:
                     skipped += 1
                     if len(erros) < 5:
@@ -55,6 +57,8 @@ def build_dataset(root_dir, fs=FS):
                     continue
                 X.append(feat)
                 y.append(class_name)
+                # paciente de origem; "aug" marca batimentos sintéticos
+                recs.append(record_from_filename(nome) + ("_aug" if "_aug_" in nome else ""))
                 loaded += 1
             print(f"  {class_name}: {loaded} amostras")
 
@@ -68,7 +72,7 @@ def build_dataset(root_dir, fs=FS):
     assert np.isfinite(X).all(), (
         f"{(~np.isfinite(X)).any(axis=1).sum()} amostras com features não finitas em {root_dir}"
     )
-    return X, np.array(y)
+    return X, np.array(y), np.array(recs)
 
 
 DATASET_ROOT = "data/processed/split"
@@ -78,11 +82,11 @@ print("Carregando datasets...")
 print("=" * 60)
 
 print("Train:")
-X_train, y_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
+X_train, y_train, r_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
 print("Val:")
-X_val,   y_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
+X_val,   y_val,   r_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
 print("Test:")
-X_test,  y_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+X_test,  y_test,  r_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
 
 print(f"\nTreino    : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
 print(f"Validacao : {X_val.shape[0]:>6} amostras | {X_val.shape[1]} features")
@@ -143,6 +147,10 @@ np.save(os.path.join(npy_dir, "X_val.npy"),   X_val_scaled)
 np.save(os.path.join(npy_dir, "y_val.npy"),   y_val_enc)
 np.save(os.path.join(npy_dir, "X_test.npy"),  X_test_scaled)
 np.save(os.path.join(npy_dir, "y_test.npy"),  y_test_enc)
+# Paciente de origem de cada linha (para diagnósticos por paciente)
+np.save(os.path.join(npy_dir, "r_train.npy"), r_train)
+np.save(os.path.join(npy_dir, "r_val.npy"),   r_val)
+np.save(os.path.join(npy_dir, "r_test.npy"),  r_test)
 
 print(f"\nArrays .npy salvos em {npy_dir}/")
 print(f"  X_train : {X_train_scaled.shape}")

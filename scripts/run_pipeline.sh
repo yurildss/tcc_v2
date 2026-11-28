@@ -27,6 +27,10 @@ echo "5/7 - Extract + build pipeline"
 python3 scripts/wrap_pipeline_kan.py
 tempo "extração de features"
 
+echo "5.5/7 - Diagnóstico das features de QRS e RR"
+python3 -m src.analysis.diag_qrs
+tempo "diagnóstico"
+
 echo "6/7 - Train (KAN)"
 python3 scripts/wrap_train.py
 tempo "treino KAN"

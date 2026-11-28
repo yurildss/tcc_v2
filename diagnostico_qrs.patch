@@ -1,0 +1,231 @@
+diff --git a/scripts/run_pipeline.sh b/scripts/run_pipeline.sh
+index fa9b9cc80..071f97f26 100644
+--- a/scripts/run_pipeline.sh
++++ b/scripts/run_pipeline.sh
+@@ -27,6 +27,10 @@ echo "5/7 - Extract + build pipeline"
+ python3 scripts/wrap_pipeline_kan.py
+ tempo "extração de features"
+ 
++echo "5.5/7 - Diagnóstico das features de QRS e RR"
++python3 -m src.analysis.diag_qrs
++tempo "diagnóstico"
++
+ echo "6/7 - Train (KAN)"
+ python3 scripts/wrap_train.py
+ tempo "treino KAN"
+diff --git a/src/analysis/__init__.py b/src/analysis/__init__.py
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/src/analysis/diag_qrs.py b/src/analysis/diag_qrs.py
+new file mode 100644
+index 000000000..9443bc23b
+--- /dev/null
++++ b/src/analysis/diag_qrs.py
+@@ -0,0 +1,132 @@
++# =============================================================================
++# src/analysis/diag_qrs.py — diagnóstico das features de QRS e RR
++# =============================================================================
++# Pergunta: a largura do QRS (e o RR) separam as classes nos dados REAIS,
++# e essa separação vale tanto nos pacientes do treino quanto nos do teste?
++#
++#   - Se L/R têm QRS bem mais largo que N e mesmo assim o modelo erra,
++#     o problema é de treino/generalização (poucos pacientes por classe).
++#   - Se a largura não separa, a medição ainda falha nos sinais reais.
++#
++# Usa os arrays salvos pela etapa 5 (X_*.npy escalonados, y_*.npy, r_*.npy)
++# e desfaz o StandardScaler para trabalhar em unidades reais (ms, s).
++# Só o treino ORIGINAL é usado (batimentos aumentados ficam de fora).
++#
++# Uso: python3 -m src.analysis.diag_qrs
++# =============================================================================
++import os
++
++import joblib
++import numpy as np
++from sklearn.metrics import roc_auc_score
++
++SPLIT_DIR   = "data/processed/split"
++HEADERS_DIR = "firmware/generated_headers"
++
++F_RR_REL, F_RR_S, F_LARG, F_SUB, F_DESC = 0, 3, 11, 12, 13
++LIMIAR_LARGO_MS = 110   # a medição dá ~90% da duração real: 110 ms ≈ 120 ms clínicos
++
++
++def carregar(split, scaler, classes):
++    X = scaler.inverse_transform(np.load(os.path.join(SPLIT_DIR, f"X_{split}.npy")))
++    y = classes[np.load(os.path.join(SPLIT_DIR, f"y_{split}.npy"))]
++    r = np.load(os.path.join(SPLIT_DIR, f"r_{split}.npy"))
++    orig = np.array([not s.endswith("_aug") for s in r])
++    return X[orig], y[orig], r[orig]
++
++
++def resumo(v):
++    if len(v) == 0:
++        return f"{'—':>8}{'':>16}{'':>8}"
++    p25, p50, p75 = np.percentile(v, [25, 50, 75])
++    return f"{p50:>8.0f}{f'({p25:.0f}–{p75:.0f})':>16}{100 * np.mean(v > LIMIAR_LARGO_MS):>7.0f}%"
++
++
++def auc(pos, neg):
++    if len(pos) == 0 or len(neg) == 0:
++        return float("nan")
++    s = np.concatenate([pos, neg])
++    lab = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
++    return roc_auc_score(lab, s)
++
++
++def main():
++    scaler  = joblib.load(os.path.join(HEADERS_DIR, "scaler.pkl"))
++    classes = np.array(joblib.load(os.path.join(HEADERS_DIR, "encoder.pkl")).classes_).astype(str)
++    dados = {s: carregar(s, scaler, classes) for s in ("train", "test")}
++
++    # ------------------------------------------------------------------ 1
++    print("=" * 72)
++    print("1) LARGURA DO QRS POR CLASSE (ms) — mediana (p25–p75) e % acima de "
++          f"{LIMIAR_LARGO_MS} ms")
++    print("=" * 72)
++    print(f"{'Classe':<7}{'TREINO':>8}{'':>16}{'largos':>8}   {'TESTE':>8}{'':>16}{'largos':>8}")
++    for c in classes:
++        lin = f"{c:<7}"
++        for s in ("train", "test"):
++            X, y, _ = dados[s]
++            lin += resumo(X[y == c, F_LARG] * 1000) + "   "
++        print(lin)
++
++    # ------------------------------------------------------------------ 2
++    print("\n" + "=" * 72)
++    print("2) A LARGURA SEPARA DE N?  AUC (0,5 = não separa; 1,0 = separa perfeitamente)")
++    print("=" * 72)
++    print(f"{'Comparação':<28}{'treino':>10}{'teste':>10}")
++    for c in ("L", "R", "V", "B", "f", "F", "A"):
++        vals = []
++        for s in ("train", "test"):
++            X, y, _ = dados[s]
++            vals.append(auc(X[y == c, F_LARG], X[y == "N", F_LARG]))
++        print(f"{'largura: ' + c + ' mais largo que N':<28}{vals[0]:>10.3f}{vals[1]:>10.3f}")
++    for f_idx, nome in [(F_RR_REL, "RR_pre relativo"), (F_RR_S, "RR_pre em segundos")]:
++        vals = []
++        for s in ("train", "test"):
++            X, y, _ = dados[s]
++            # A é prematuro: RR menor que N -> AUC de "N maior que A"
++            vals.append(auc(X[y == "N", f_idx], X[y == "A", f_idx]))
++        print(f"{nome + ': A < N':<28}{vals[0]:>10.3f}{vals[1]:>10.3f}")
++
++    # ------------------------------------------------------------------ 3
++    print("\n" + "=" * 72)
++    print("3) POR PACIENTE — largura mediana (ms) dos batimentos de cada classe")
++    print("   (N do mesmo paciente ao lado, quando houver ≥ 20 batimentos)")
++    print("=" * 72)
++    for c in ("L", "R", "A", "B", "f"):
++        print(f"\nClasse {c}:")
++        print(f"  {'split':<6}{'paciente':<10}{'n':>6}{'largura ' + c:>12}{'% largos':>10}"
++              f"{'N mesmo pac.':>14}{'RR_pre rel':>12}{'RR_pre s':>10}")
++        for s in ("train", "test"):
++            X, y, r = dados[s]
++            pacs = sorted(set(r[y == c]), key=lambda p: -np.sum((r == p) & (y == c)))
++            for p in pacs:
++                m = (r == p) & (y == c)
++                if m.sum() < 20:
++                    continue
++                mn = (r == p) & (y == "N")
++                n_larg = (f"{np.median(X[mn, F_LARG]) * 1000:>14.0f}" if mn.sum() >= 20
++                          else f"{'—':>14}")
++                print(f"  {s:<6}{p:<10}{m.sum():>6}{np.median(X[m, F_LARG]) * 1000:>12.0f}"
++                      f"{100 * np.mean(X[m, F_LARG] * 1000 > LIMIAR_LARGO_MS):>9.0f}%"
++                      f"{n_larg}{np.median(X[m, F_RR_REL]):>12.2f}{np.median(X[m, F_RR_S]):>10.2f}")
++
++    # ------------------------------------------------------------------ 4
++    print("\n" + "=" * 72)
++    print("4) N POR PACIENTE — a largura do N normal varia muito entre pacientes?")
++    print("=" * 72)
++    for s in ("train", "test"):
++        X, y, r = dados[s]
++        med = []
++        for p in sorted(set(r)):
++            m = (r == p) & (y == "N")
++            if m.sum() >= 50:
++                med.append((np.median(X[m, F_LARG]) * 1000, p))
++        med.sort()
++        if med:
++            print(f"  {s:<6} {len(med)} pacientes | mediana do N: mín {med[0][0]:.0f} ms ({med[0][1]})"
++                  f", máx {med[-1][0]:.0f} ms ({med[-1][1]})")
++    print()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/models/pipeline_kan.py b/src/models/pipeline_kan.py
+index d047dd4a5..3b1e7d0ab 100644
+--- a/src/models/pipeline_kan.py
++++ b/src/models/pipeline_kan.py
+@@ -17,6 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
+ from src.models.kan_config import build_kan
+ from src.features.extract import (
+     extract_from_file,
++    record_from_filename,
+     extract_features,
+     load_signal_with_structure,
+     FS,
+@@ -34,7 +35,7 @@ def build_dataset(root_dir, fs=FS):
+     Usa todos os núcleos da CPU (ProcessPoolExecutor). A ordem é determinística
+     (classes e arquivos ordenados), então o resultado é igual ao sequencial.
+     """
+-    X, y = [], []
++    X, y, recs = [], [], []
+     skipped = 0
+     erros = []
+ 
+@@ -47,7 +48,8 @@ def build_dataset(root_dir, fs=FS):
+             tarefas  = [(os.path.join(class_path, f), fs) for f in arquivos]
+ 
+             loaded = 0
+-            for feat, erro in pool.map(extract_from_file, tarefas, chunksize=64):
++            resultados = pool.map(extract_from_file, tarefas, chunksize=64)
++            for nome, (feat, erro) in zip(arquivos, resultados):
+                 if feat is None:
+                     skipped += 1
+                     if len(erros) < 5:
+@@ -55,6 +57,8 @@ def build_dataset(root_dir, fs=FS):
+                     continue
+                 X.append(feat)
+                 y.append(class_name)
++                # paciente de origem; "aug" marca batimentos sintéticos
++                recs.append(record_from_filename(nome) + ("_aug" if "_aug_" in nome else ""))
+                 loaded += 1
+             print(f"  {class_name}: {loaded} amostras")
+ 
+@@ -68,7 +72,7 @@ def build_dataset(root_dir, fs=FS):
+     assert np.isfinite(X).all(), (
+         f"{(~np.isfinite(X)).any(axis=1).sum()} amostras com features não finitas em {root_dir}"
+     )
+-    return X, np.array(y)
++    return X, np.array(y), np.array(recs)
+ 
+ 
+ DATASET_ROOT = "data/processed/split"
+@@ -78,11 +82,11 @@ print("Carregando datasets...")
+ print("=" * 60)
+ 
+ print("Train:")
+-X_train, y_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
++X_train, y_train, r_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
+ print("Val:")
+-X_val,   y_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
++X_val,   y_val,   r_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
+ print("Test:")
+-X_test,  y_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
++X_test,  y_test,  r_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+ 
+ print(f"\nTreino    : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
+ print(f"Validacao : {X_val.shape[0]:>6} amostras | {X_val.shape[1]} features")
+@@ -143,6 +147,10 @@ np.save(os.path.join(npy_dir, "X_val.npy"),   X_val_scaled)
+ np.save(os.path.join(npy_dir, "y_val.npy"),   y_val_enc)
+ np.save(os.path.join(npy_dir, "X_test.npy"),  X_test_scaled)
+ np.save(os.path.join(npy_dir, "y_test.npy"),  y_test_enc)
++# Paciente de origem de cada linha (para diagnósticos por paciente)
++np.save(os.path.join(npy_dir, "r_train.npy"), r_train)
++np.save(os.path.join(npy_dir, "r_val.npy"),   r_val)
++np.save(os.path.join(npy_dir, "r_test.npy"),  r_test)
+ 
+ print(f"\nArrays .npy salvos em {npy_dir}/")
+ print(f"  X_train : {X_train_scaled.shape}")
