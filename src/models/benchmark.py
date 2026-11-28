@@ -10,6 +10,7 @@ import time
 import yaml
 import warnings
 import numpy as np
+from src.analysis.aami import avaliar_aami, relatorio_aami
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -191,7 +192,14 @@ def main():
     num_classes = len(np.unique(y_train))
     input_length = X_train.shape[1]
 
+    # Paciente de cada batimento do teste (para o protocolo AAMI sem marcapasso)
+    r_test_path = os.path.join(SPLIT_DIR, "r_test.npy")
+    r_test = np.load(r_test_path) if os.path.exists(r_test_path) else None
+    if r_test is None:
+        print("AVISO: r_test.npy não encontrado — AAMI só no protocolo com todos os registros.")
+
     results = {}
+    results_aami = {}
 
     def registrar_modelo(nome, y_true, y_pred, t_inf_total, file_path):
         acc = accuracy_score(y_true, y_pred) * 100
@@ -218,6 +226,15 @@ def main():
         print(f"\n{'-' * 65}\n{nome} — CONJUNTO DE TESTE (inter-paciente, {len(y_true)} batimentos)\n{'-' * 65}")
         print(rep)
         print(f"Inferência: {inf_ms:.4f} ms/amostra | Tamanho: {tam_kb:.2f} KB")
+
+        # Avaliação no padrão AAMI (previsões das 8 classes reagrupadas)
+        nomes = np.array(class_names)
+        res_aami = avaliar_aami(nomes[np.asarray(y_true)], nomes[np.asarray(y_pred)], r_test)
+        results_aami[nome] = res_aami
+        rel_aami = relatorio_aami(nome, res_aami)
+        with open(os.path.join(OUTPUT_DIR, f"{nome}_aami_report.txt"), "w") as f:
+            f.write(rel_aami)
+        print("\n" + rel_aami)
 
         cm = confusion_matrix(y_true, y_pred)
         plt.figure(figsize=(7,5))
@@ -371,6 +388,26 @@ def main():
     for nome, r in results.items():
         print(f"{nome:<13}" + "".join(f"{v:>7.1f}" for v in r['recall_cls'])
               + f"{r['f1']:>8.1f}{r['acc']:>7.1f}")
+
+    # Tabelas AAMI comparativas (log + CSV para as tabelas do TCC)
+    linhas_csv = []
+    for chave, titulo, cls in [('sem_marcapasso', 'AAMI SEM MARCAPASSO (protocolo principal)', ['N', 'S', 'V', 'F']),
+                               ('todos', 'AAMI COM TODOS OS REGISTROS (5 classes)', ['N', 'S', 'V', 'F', 'Q'])]:
+        if not all(chave in r for r in results_aami.values()):
+            continue
+        print(f"\n{'=' * 78}\nCOMPARAÇÃO NO TESTE — {titulo}\n{'=' * 78}")
+        print(f"{'Modelo':<13}{'Acc':>6}{'F1-mac':>8}" + "".join(f"{'Se ' + c:>7}{'+P ' + c:>7}" for c in cls))
+        for nome, res in results_aami.items():
+            r = res[chave]
+            print(f"{nome:<13}{r['acc']:>6.1f}{r['macro_f1']:>8.1f}"
+                  + "".join(f"{r['classes'][c]['Se']:>7.1f}{r['classes'][c]['+P']:>7.1f}" for c in cls))
+            linha = {'protocolo': chave, 'modelo': nome, 'acuracia': r['acc'], 'macro_f1': r['macro_f1']}
+            for c in cls:
+                for k in ('Se', '+P', 'FPR', 'F1'):
+                    linha[f"{k}_{c}"] = r['classes'][c][k]
+            linhas_csv.append(linha)
+    if linhas_csv:
+        pd.DataFrame(linhas_csv).round(2).to_csv(os.path.join(OUTPUT_DIR, "comparacao_aami.csv"), index=False)
 
     print(f"\n✅ Benchmark concluído com sucesso! Resultados salvos na pasta '{OUTPUT_DIR}/'.")
 
