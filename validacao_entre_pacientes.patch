@@ -1,0 +1,250 @@
+diff --git a/src/analysis/aami.py b/src/analysis/aami.py
+index 4cfdf819e..b9d666d5f 100644
+--- a/src/analysis/aami.py
++++ b/src/analysis/aami.py
+@@ -185,3 +185,30 @@ def relatorio_por_paciente(nome, linhas, resumo, alarmes, top_alarmes=5):
+             L.append(f"    alarmes falsos de {c}: {total} | pacientes com mais: "
+                      + ", ".join(f"{x} ({v})" for x, v in al[:top_alarmes]))
+     return "\n".join(L) + "\n"
++
++
++# =============================================================================
++# MÉTRICA DE SELEÇÃO DE MODELO (validação entre pacientes)
++# =============================================================================
++def macro_f1_aami(y_true8, y_pred8, min_batimentos=10, classes=('N', 'S', 'V', 'F')):
++    """Macro-F1 AAMI só sobre as classes com >= min_batimentos na validação.
++
++    Os pacientes de validação não têm todas as classes (ex.: sem F suficiente),
++    então classes ausentes ficam fora da média. Previsões em classes que não
++    estão na validação (L/R viram N; B/f viram Q) contam como erro normalmente.
++    Devolve (macro_f1, {classe: {'n', 'Se', '+P', 'F1'}}).
++    """
++    t, p = para_aami(y_true8), para_aami(y_pred8)
++    por_classe = {}
++    for c in classes:
++        n = int(np.sum(t == c))
++        if n < min_batimentos:
++            continue
++        tp = int(np.sum((t == c) & (p == c)))
++        pp = int(np.sum(p == c))
++        se  = tp / n
++        ppv = tp / pp if pp else 0.0
++        f1  = 2 * se * ppv / (se + ppv) if se + ppv else 0.0
++        por_classe[c] = {'n': n, 'Se': 100 * se, '+P': 100 * ppv, 'F1': 100 * f1}
++    macro = float(np.mean([v['F1'] for v in por_classe.values()])) if por_classe else 0.0
++    return macro, por_classe
+diff --git a/src/data/split.py b/src/data/split.py
+index 928c295f6..7a0b15771 100644
+--- a/src/data/split.py
++++ b/src/data/split.py
+@@ -9,9 +9,14 @@
+ #   (fusão paced+normal), que só existem nesses registros, apareçam nos dois lados:
+ #     104 -> f + B no treino | 107 -> B no treino
+ #     102 -> f + B no teste  | 217 -> f + B no teste
+-# - Validação = hold-out estratificado de batimentos ORIGINAIS dos registros
+-#   de treino. É usada só para early stopping / escolha da melhor época.
+-#   O teste continua 100% inter-paciente e nunca é usado em decisões de treino.
++# - Validação (VAL_MODE):
++#     "pacientes"  (padrão) — 4 pacientes INTEIROS do DS1 ficam fora do treino
++#                  e servem só para escolher a época/hiperparâmetros. Assim a
++#                  validação mede o mesmo que o teste: desempenho em pacientes
++#                  que o modelo nunca viu.
++#     "batimentos" — modo antigo: 15% dos batimentos originais dos próprios
++#                  pacientes de treino (intra-paciente; dava ~99% e não
++#                  refletia o teste). Mantido para comparação no TCC.
+ # - O split roda ANTES do augmentation: nenhum batimento sintético pode
+ #   derivar de um batimento de teste.
+ #
+@@ -32,7 +37,14 @@ TRAIN_ORIG_DIR = "data/processed/train_orig"
+ SPLIT_DIR      = "data/processed/split"
+ 
+ SEED      = 42
+-VAL_RATIO = 0.15   # fração dos originais de treino (por classe) reservada p/ validação
++VAL_MODE  = os.environ.get("VAL_MODE", "pacientes")   # "pacientes" ou "batimentos"
++VAL_RATIO = 0.15   # só no modo "batimentos": fração dos originais de treino por classe
++
++# Pacientes de validação (modo "pacientes"). Escolhidos para ter N, S (A) e V
++# sem tirar do treino a única fonte de nenhuma classe: 208 (F), 109/207 (L),
++# 118/124 (R), 104/107 (marcapasso) e 209 (maior fonte de A) ficam no treino.
++#   201: N, A, V | 220: N, A | 223: N, A, V, F | 106: N, V
++RECORDS_VAL = ["201", "220", "223", "106"]
+ 
+ # de Chazal et al. (2004), IEEE TBME 51(7) — protocolo inter-paciente padrão
+ DS1 = ["101", "106", "108", "109", "112", "114", "115", "116", "118", "119", "122",
+@@ -89,10 +101,15 @@ def main():
+             else:
+                 desconhecidos.add(rec)
+ 
+-        # Hold-out de validação: só originais, só de registros de treino
+-        random.shuffle(train_files)
+-        n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
+-        val_files, train_files = train_files[:n_val], train_files[n_val:]
++        if VAL_MODE == "pacientes":
++            # Validação = pacientes inteiros, fora do treino
++            val_files   = [f for f in train_files if record_of(f) in RECORDS_VAL]
++            train_files = [f for f in train_files if record_of(f) not in RECORDS_VAL]
++        else:
++            # Modo antigo: hold-out de batimentos dos próprios pacientes de treino
++            random.shuffle(train_files)
++            n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
++            val_files, train_files = train_files[:n_val], train_files[n_val:]
+ 
+         for split, lista, dst_root in [
+             ("train", train_files, TRAIN_ORIG_DIR),
+@@ -111,6 +128,9 @@ def main():
+     assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
+     assert not (recs_vistos["val"] & recs_vistos["test"]),   "VAZAMENTO val/teste"
+     assert recs_vistos["val"] <= RECORDS_TRAIN
++    if VAL_MODE == "pacientes":
++        assert not (recs_vistos["train"] & recs_vistos["val"]), "VAZAMENTO treino/validação"
++        assert recs_vistos["val"] == set(RECORDS_VAL), f"Pacientes de validação: {recs_vistos['val']}"
+ 
+     faltando = [c for c in classes if contagem[c]["train"] == 0 or contagem[c]["test"] == 0]
+ 
+@@ -119,6 +139,8 @@ def main():
+     print("Split inter-paciente (DS1/DS2 + marcapassos)")
+     print("=" * 60)
+     print(f"Registros treino ({len(recs_vistos['train'])}): {sorted(recs_vistos['train'])}")
++    print(f"Registros val    ({len(recs_vistos['val'])}): {sorted(recs_vistos['val'])}"
++          f"  [modo: {VAL_MODE}]")
+     print(f"Registros teste  ({len(recs_vistos['test'])}): {sorted(recs_vistos['test'])}")
+     print(f"\n{'Classe':<7}{'Train':>9}{'Val':>8}{'Test':>9}")
+     print("-" * 33)
+diff --git a/src/models/train_custom.py b/src/models/train_custom.py
+index 94dfe9547..8c0d77158 100644
+--- a/src/models/train_custom.py
++++ b/src/models/train_custom.py
+@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
+ from sklearn.metrics import classification_report
+ import joblib
+ from src.models.kan_config import build_kan
++from src.analysis.aami import macro_f1_aami
+ 
+ # Lê as features já extraídas e escalonadas pela etapa 5 (pipeline_kan.py).
+ # Antes este script importava pipeline_kan, o que refazia a extração de
+@@ -202,16 +203,28 @@ def evaluate(model, X, y):
+             recalls.append((correct / mask.sum()).item())
+     return acc, loss_val.item(), recalls
+ 
+-history = {'epoch': [], 'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': [], 'lr': [], 'fbeta': [], 'focal': [], 'bce': [], 'l1': [], 'l2': [], 'ent': [], 'val_recalls': [],}
++history = {'epoch': [], 'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': [], 'val_f1_aami': [], 'lr': [], 'fbeta': [], 'focal': [], 'bce': [], 'l1': [], 'l2': [], 'ent': [], 'val_recalls': [],}
+ 
+-best_val_acc = 0.0
++# Critério de escolha da melhor época: macro-F1 AAMI (N, S, V, F) nos
++# pacientes de validação. A acurácia era dominada pela classe N (~70% dos
++# batimentos) e não refletia S e V, que são as métricas principais da norma.
++best_val_f1  = -1.0
+ best_epoch   = 0
+ best_state   = None
++nomes_classes = np.array(class_names).astype(str)
++y_val_nomes   = nomes_classes[y_val_t.numpy()]
++
++
++def f1_aami_validacao(model):
++    model.eval()
++    with torch.no_grad():
++        pred = torch.argmax(model(X_val_t), dim=1).numpy()
++    return macro_f1_aami(y_val_nomes, nomes_classes[pred])
+ 
+ print("\n" + "=" * 75)
+ print("Iniciando loop de treino com foco em redução de Falsos Negativos")
+ print("=" * 75)
+-print(f"{'Época':>6} | {'T-Loss':>8} | {'T-Acc':>7} | {'V-Loss':>8} | {'V-Acc':>7} | {'LR':>8} | Recall A  B  f")
++print(f"{'Época':>6} | {'T-Loss':>8} | {'T-Acc':>7} | {'V-Loss':>8} | {'V-Acc':>7} | {'LR':>8} | F1-AAMI  Se S  Se V")
+ print("-" * 75)
+ 
+ for epoch in range(1, EPOCHS + 1):
+@@ -241,11 +254,13 @@ for epoch in range(1, EPOCHS + 1):
+     train_acc, train_loss, _        = evaluate(model, X_train_t, y_train_t)
+     val_acc,   val_loss,   val_rec  = evaluate(model, X_val_t,   y_val_t)
+ 
++    val_f1, val_aami = f1_aami_validacao(model)
++
+     current_lr = optimizer.param_groups[0]['lr']
+-    scheduler.step(val_acc)
++    scheduler.step(val_f1)
+ 
+-    if SAVE_BEST and val_acc > best_val_acc:
+-        best_val_acc = val_acc
++    if SAVE_BEST and val_f1 > best_val_f1:
++        best_val_f1  = val_f1
+         best_epoch   = epoch
+         best_state   = {k: v.clone() for k, v in model.state_dict().items()}
+ 
+@@ -254,6 +269,7 @@ for epoch in range(1, EPOCHS + 1):
+     history['train_acc'].append(train_acc)
+     history['val_loss'].append(val_loss)
+     history['val_acc'].append(val_acc)
++    history['val_f1_aami'].append(val_f1)
+     history['lr'].append(current_lr)
+     history['val_recalls'].append(val_rec)
+     for k_name in ['fbeta', 'focal', 'bce', 'l1', 'l2', 'ent']:
+@@ -261,16 +277,14 @@ for epoch in range(1, EPOCHS + 1):
+ 
+     if epoch % PRINT_EVERY == 0 or epoch == 1:
+         marker = " ◄" if epoch == best_epoch else ""
+-        rec_A = val_rec[0] * 100
+-        rec_B = val_rec[1] * 100
+-        rec_f = val_rec[7] * 100
++        se = lambda c: val_aami[c]['Se'] if c in val_aami else float('nan')
+         print(f"{epoch:>6} | {train_loss:>8.4f} | {train_acc*100:>6.2f}% | "
+               f"{val_loss:>8.4f} | {val_acc*100:>6.2f}% | "
+               f"{current_lr:>8.2e} | "
+-              f"{rec_A:>5.1f}% {rec_B:>5.1f}% {rec_f:>5.1f}%{marker}")
++              f"{val_f1:>6.1f}% {se('S'):>5.1f}% {se('V'):>5.1f}%{marker}")
+ 
+ print("-" * 75)
+-print(f"Melhor val_acc: {best_val_acc*100:.2f}% na época {best_epoch}")
++print(f"Melhor macro-F1 AAMI na validação: {best_val_f1:.2f}% na época {best_epoch}")
+ 
+ if SAVE_BEST and best_state is not None:
+     model.load_state_dict(best_state)
+@@ -290,18 +304,42 @@ print("RELATÓRIO FINAL — CONJUNTO DE VALIDAÇÃO")
+ print("=" * 65)
+ y_true_labels = encoder.inverse_transform(y_val_t.numpy())
+ 
++# Só as classes presentes nos pacientes de validação (eles não têm todas as 8)
++presentes = [c for c in class_names if c in set(y_true_labels)]
+ print(classification_report(
+     y_true_labels,
+     y_pred_labels,
+-    target_names=class_names,
+-    digits=4
++    labels=presentes,
++    target_names=[str(c) for c in presentes],
++    digits=4,
++    zero_division=0,
+ ))
+-fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+-fig.suptitle("Treino Customizado — KAN ECG (foco em redução de FN)", fontsize=13)
+-
++f1_final, aami_final = f1_aami_validacao(model)
++print(f"AAMI na validação — macro-F1 = {f1_final:.2f}%")
++for c, m in aami_final.items():
++    print(f"  {c}: n={m['n']:>5}  Se={m['Se']:5.1f}%  +P={m['+P']:5.1f}%  F1={m['F1']:5.1f}%")
++fig, axes = plt.subplots(1, 3, figsize=(18, 5))
++fig.suptitle("Treino do KAN — validação em pacientes fora do treino", fontsize=13)
+ epochs_list = history['epoch']
+ 
+-# (Plots code omitted for brevity) — kept minimal here
++ax = axes[0]
++ax.plot(epochs_list, history['train_loss'], label="treino")
++ax.plot(epochs_list, history['val_loss'], label="validação (pacientes novos)")
++ax.set_title("Loss"); ax.set_xlabel("época"); ax.legend()
++
++ax = axes[1]
++ax.plot(epochs_list, np.array(history['train_acc']) * 100, label="treino")
++ax.plot(epochs_list, np.array(history['val_acc']) * 100, label="validação")
++ax.set_title("Acurácia (8 classes, %)"); ax.set_xlabel("época"); ax.legend()
++
++ax = axes[2]
++ax.plot(epochs_list, history['val_f1_aami'], color="tab:green", label="validação")
++ax.set_title("Macro-F1 AAMI na validação (%) — critério de seleção"); ax.set_xlabel("época")
++ax.legend()
++
++for ax in axes:
++    ax.axvline(best_epoch, color="gray", ls="--", lw=1)
++    ax.grid(alpha=0.3)
+ plt.tight_layout()
+ plt.savefig("firmware/generated_headers/treino_customizado.png", dpi=150)
+ plt.show()

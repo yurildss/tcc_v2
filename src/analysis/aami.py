@@ -185,3 +185,30 @@ def relatorio_por_paciente(nome, linhas, resumo, alarmes, top_alarmes=5):
             L.append(f"    alarmes falsos de {c}: {total} | pacientes com mais: "
                      + ", ".join(f"{x} ({v})" for x, v in al[:top_alarmes]))
     return "\n".join(L) + "\n"
+
+
+# =============================================================================
+# MÉTRICA DE SELEÇÃO DE MODELO (validação entre pacientes)
+# =============================================================================
+def macro_f1_aami(y_true8, y_pred8, min_batimentos=10, classes=('N', 'S', 'V', 'F')):
+    """Macro-F1 AAMI só sobre as classes com >= min_batimentos na validação.
+
+    Os pacientes de validação não têm todas as classes (ex.: sem F suficiente),
+    então classes ausentes ficam fora da média. Previsões em classes que não
+    estão na validação (L/R viram N; B/f viram Q) contam como erro normalmente.
+    Devolve (macro_f1, {classe: {'n', 'Se', '+P', 'F1'}}).
+    """
+    t, p = para_aami(y_true8), para_aami(y_pred8)
+    por_classe = {}
+    for c in classes:
+        n = int(np.sum(t == c))
+        if n < min_batimentos:
+            continue
+        tp = int(np.sum((t == c) & (p == c)))
+        pp = int(np.sum(p == c))
+        se  = tp / n
+        ppv = tp / pp if pp else 0.0
+        f1  = 2 * se * ppv / (se + ppv) if se + ppv else 0.0
+        por_classe[c] = {'n': n, 'Se': 100 * se, '+P': 100 * ppv, 'F1': 100 * f1}
+    macro = float(np.mean([v['F1'] for v in por_classe.values()])) if por_classe else 0.0
+    return macro, por_classe

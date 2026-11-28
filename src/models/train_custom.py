@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import classification_report
 import joblib
 from src.models.kan_config import build_kan
+from src.analysis.aami import macro_f1_aami
 
 # Lê as features já extraídas e escalonadas pela etapa 5 (pipeline_kan.py).
 # Antes este script importava pipeline_kan, o que refazia a extração de
@@ -202,16 +203,28 @@ def evaluate(model, X, y):
             recalls.append((correct / mask.sum()).item())
     return acc, loss_val.item(), recalls
 
-history = {'epoch': [], 'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': [], 'lr': [], 'fbeta': [], 'focal': [], 'bce': [], 'l1': [], 'l2': [], 'ent': [], 'val_recalls': [],}
+history = {'epoch': [], 'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': [], 'val_f1_aami': [], 'lr': [], 'fbeta': [], 'focal': [], 'bce': [], 'l1': [], 'l2': [], 'ent': [], 'val_recalls': [],}
 
-best_val_acc = 0.0
+# Critério de escolha da melhor época: macro-F1 AAMI (N, S, V, F) nos
+# pacientes de validação. A acurácia era dominada pela classe N (~70% dos
+# batimentos) e não refletia S e V, que são as métricas principais da norma.
+best_val_f1  = -1.0
 best_epoch   = 0
 best_state   = None
+nomes_classes = np.array(class_names).astype(str)
+y_val_nomes   = nomes_classes[y_val_t.numpy()]
+
+
+def f1_aami_validacao(model):
+    model.eval()
+    with torch.no_grad():
+        pred = torch.argmax(model(X_val_t), dim=1).numpy()
+    return macro_f1_aami(y_val_nomes, nomes_classes[pred])
 
 print("\n" + "=" * 75)
 print("Iniciando loop de treino com foco em redução de Falsos Negativos")
 print("=" * 75)
-print(f"{'Época':>6} | {'T-Loss':>8} | {'T-Acc':>7} | {'V-Loss':>8} | {'V-Acc':>7} | {'LR':>8} | Recall A  B  f")
+print(f"{'Época':>6} | {'T-Loss':>8} | {'T-Acc':>7} | {'V-Loss':>8} | {'V-Acc':>7} | {'LR':>8} | F1-AAMI  Se S  Se V")
 print("-" * 75)
 
 for epoch in range(1, EPOCHS + 1):
@@ -241,11 +254,13 @@ for epoch in range(1, EPOCHS + 1):
     train_acc, train_loss, _        = evaluate(model, X_train_t, y_train_t)
     val_acc,   val_loss,   val_rec  = evaluate(model, X_val_t,   y_val_t)
 
-    current_lr = optimizer.param_groups[0]['lr']
-    scheduler.step(val_acc)
+    val_f1, val_aami = f1_aami_validacao(model)
 
-    if SAVE_BEST and val_acc > best_val_acc:
-        best_val_acc = val_acc
+    current_lr = optimizer.param_groups[0]['lr']
+    scheduler.step(val_f1)
+
+    if SAVE_BEST and val_f1 > best_val_f1:
+        best_val_f1  = val_f1
         best_epoch   = epoch
         best_state   = {k: v.clone() for k, v in model.state_dict().items()}
 
@@ -254,6 +269,7 @@ for epoch in range(1, EPOCHS + 1):
     history['train_acc'].append(train_acc)
     history['val_loss'].append(val_loss)
     history['val_acc'].append(val_acc)
+    history['val_f1_aami'].append(val_f1)
     history['lr'].append(current_lr)
     history['val_recalls'].append(val_rec)
     for k_name in ['fbeta', 'focal', 'bce', 'l1', 'l2', 'ent']:
@@ -261,16 +277,14 @@ for epoch in range(1, EPOCHS + 1):
 
     if epoch % PRINT_EVERY == 0 or epoch == 1:
         marker = " ◄" if epoch == best_epoch else ""
-        rec_A = val_rec[0] * 100
-        rec_B = val_rec[1] * 100
-        rec_f = val_rec[7] * 100
+        se = lambda c: val_aami[c]['Se'] if c in val_aami else float('nan')
         print(f"{epoch:>6} | {train_loss:>8.4f} | {train_acc*100:>6.2f}% | "
               f"{val_loss:>8.4f} | {val_acc*100:>6.2f}% | "
               f"{current_lr:>8.2e} | "
-              f"{rec_A:>5.1f}% {rec_B:>5.1f}% {rec_f:>5.1f}%{marker}")
+              f"{val_f1:>6.1f}% {se('S'):>5.1f}% {se('V'):>5.1f}%{marker}")
 
 print("-" * 75)
-print(f"Melhor val_acc: {best_val_acc*100:.2f}% na época {best_epoch}")
+print(f"Melhor macro-F1 AAMI na validação: {best_val_f1:.2f}% na época {best_epoch}")
 
 if SAVE_BEST and best_state is not None:
     model.load_state_dict(best_state)
@@ -290,18 +304,42 @@ print("RELATÓRIO FINAL — CONJUNTO DE VALIDAÇÃO")
 print("=" * 65)
 y_true_labels = encoder.inverse_transform(y_val_t.numpy())
 
+# Só as classes presentes nos pacientes de validação (eles não têm todas as 8)
+presentes = [c for c in class_names if c in set(y_true_labels)]
 print(classification_report(
     y_true_labels,
     y_pred_labels,
-    target_names=class_names,
-    digits=4
+    labels=presentes,
+    target_names=[str(c) for c in presentes],
+    digits=4,
+    zero_division=0,
 ))
-fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-fig.suptitle("Treino Customizado — KAN ECG (foco em redução de FN)", fontsize=13)
-
+f1_final, aami_final = f1_aami_validacao(model)
+print(f"AAMI na validação — macro-F1 = {f1_final:.2f}%")
+for c, m in aami_final.items():
+    print(f"  {c}: n={m['n']:>5}  Se={m['Se']:5.1f}%  +P={m['+P']:5.1f}%  F1={m['F1']:5.1f}%")
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+fig.suptitle("Treino do KAN — validação em pacientes fora do treino", fontsize=13)
 epochs_list = history['epoch']
 
-# (Plots code omitted for brevity) — kept minimal here
+ax = axes[0]
+ax.plot(epochs_list, history['train_loss'], label="treino")
+ax.plot(epochs_list, history['val_loss'], label="validação (pacientes novos)")
+ax.set_title("Loss"); ax.set_xlabel("época"); ax.legend()
+
+ax = axes[1]
+ax.plot(epochs_list, np.array(history['train_acc']) * 100, label="treino")
+ax.plot(epochs_list, np.array(history['val_acc']) * 100, label="validação")
+ax.set_title("Acurácia (8 classes, %)"); ax.set_xlabel("época"); ax.legend()
+
+ax = axes[2]
+ax.plot(epochs_list, history['val_f1_aami'], color="tab:green", label="validação")
+ax.set_title("Macro-F1 AAMI na validação (%) — critério de seleção"); ax.set_xlabel("época")
+ax.legend()
+
+for ax in axes:
+    ax.axvline(best_epoch, color="gray", ls="--", lw=1)
+    ax.grid(alpha=0.3)
 plt.tight_layout()
 plt.savefig("firmware/generated_headers/treino_customizado.png", dpi=150)
 plt.show()

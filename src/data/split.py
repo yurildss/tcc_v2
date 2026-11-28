@@ -9,9 +9,14 @@
 #   (fusão paced+normal), que só existem nesses registros, apareçam nos dois lados:
 #     104 -> f + B no treino | 107 -> B no treino
 #     102 -> f + B no teste  | 217 -> f + B no teste
-# - Validação = hold-out estratificado de batimentos ORIGINAIS dos registros
-#   de treino. É usada só para early stopping / escolha da melhor época.
-#   O teste continua 100% inter-paciente e nunca é usado em decisões de treino.
+# - Validação (VAL_MODE):
+#     "pacientes"  (padrão) — 4 pacientes INTEIROS do DS1 ficam fora do treino
+#                  e servem só para escolher a época/hiperparâmetros. Assim a
+#                  validação mede o mesmo que o teste: desempenho em pacientes
+#                  que o modelo nunca viu.
+#     "batimentos" — modo antigo: 15% dos batimentos originais dos próprios
+#                  pacientes de treino (intra-paciente; dava ~99% e não
+#                  refletia o teste). Mantido para comparação no TCC.
 # - O split roda ANTES do augmentation: nenhum batimento sintético pode
 #   derivar de um batimento de teste.
 #
@@ -32,7 +37,14 @@ TRAIN_ORIG_DIR = "data/processed/train_orig"
 SPLIT_DIR      = "data/processed/split"
 
 SEED      = 42
-VAL_RATIO = 0.15   # fração dos originais de treino (por classe) reservada p/ validação
+VAL_MODE  = os.environ.get("VAL_MODE", "pacientes")   # "pacientes" ou "batimentos"
+VAL_RATIO = 0.15   # só no modo "batimentos": fração dos originais de treino por classe
+
+# Pacientes de validação (modo "pacientes"). Escolhidos para ter N, S (A) e V
+# sem tirar do treino a única fonte de nenhuma classe: 208 (F), 109/207 (L),
+# 118/124 (R), 104/107 (marcapasso) e 209 (maior fonte de A) ficam no treino.
+#   201: N, A, V | 220: N, A | 223: N, A, V, F | 106: N, V
+RECORDS_VAL = ["201", "220", "223", "106"]
 
 # de Chazal et al. (2004), IEEE TBME 51(7) — protocolo inter-paciente padrão
 DS1 = ["101", "106", "108", "109", "112", "114", "115", "116", "118", "119", "122",
@@ -89,10 +101,15 @@ def main():
             else:
                 desconhecidos.add(rec)
 
-        # Hold-out de validação: só originais, só de registros de treino
-        random.shuffle(train_files)
-        n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
-        val_files, train_files = train_files[:n_val], train_files[n_val:]
+        if VAL_MODE == "pacientes":
+            # Validação = pacientes inteiros, fora do treino
+            val_files   = [f for f in train_files if record_of(f) in RECORDS_VAL]
+            train_files = [f for f in train_files if record_of(f) not in RECORDS_VAL]
+        else:
+            # Modo antigo: hold-out de batimentos dos próprios pacientes de treino
+            random.shuffle(train_files)
+            n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
+            val_files, train_files = train_files[:n_val], train_files[n_val:]
 
         for split, lista, dst_root in [
             ("train", train_files, TRAIN_ORIG_DIR),
@@ -111,6 +128,9 @@ def main():
     assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
     assert not (recs_vistos["val"] & recs_vistos["test"]),   "VAZAMENTO val/teste"
     assert recs_vistos["val"] <= RECORDS_TRAIN
+    if VAL_MODE == "pacientes":
+        assert not (recs_vistos["train"] & recs_vistos["val"]), "VAZAMENTO treino/validação"
+        assert recs_vistos["val"] == set(RECORDS_VAL), f"Pacientes de validação: {recs_vistos['val']}"
 
     faltando = [c for c in classes if contagem[c]["train"] == 0 or contagem[c]["test"] == 0]
 
@@ -119,6 +139,8 @@ def main():
     print("Split inter-paciente (DS1/DS2 + marcapassos)")
     print("=" * 60)
     print(f"Registros treino ({len(recs_vistos['train'])}): {sorted(recs_vistos['train'])}")
+    print(f"Registros val    ({len(recs_vistos['val'])}): {sorted(recs_vistos['val'])}"
+          f"  [modo: {VAL_MODE}]")
     print(f"Registros teste  ({len(recs_vistos['test'])}): {sorted(recs_vistos['test'])}")
     print(f"\n{'Classe':<7}{'Train':>9}{'Val':>8}{'Test':>9}")
     print("-" * 33)
