@@ -1,0 +1,1025 @@
+diff --git a/scripts/run_pipeline.sh b/scripts/run_pipeline.sh
+index aef2f1249..c8d945517 100644
+--- a/scripts/run_pipeline.sh
++++ b/scripts/run_pipeline.sh
+@@ -20,7 +20,11 @@ python3 scripts/wrap_split.py
+ tempo "split"
+ 
+ echo "4/7 - Augment (somente treino)"
++echo "  treino da fase 1 (20 pacientes)"
+ python3 scripts/wrap_augment.py
++echo "  treino final da fase 2 (24 pacientes = treino + validação)"
++AUG_INPUT=data/processed/train_full_orig AUG_OUTPUT=data/processed/split/train_full \
++    python3 scripts/wrap_augment.py
+ tempo "augment"
+ 
+ echo "5/7 - Extract + build pipeline"
+@@ -32,9 +36,14 @@ python3 -m src.analysis.diag_qrs
+ python3 -m src.analysis.plot_qrs
+ tempo "diagnóstico"
+ 
+-echo "6/7 - Train (KAN)"
++echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
++rm -f firmware/generated_headers/kan_config.json
++python3 -m src.models.selecao_kan
++tempo "fase 1 (seleção)"
++
++echo "6b/7 - FASE 2: treino final do KAN com os 24 pacientes"
+ python3 scripts/wrap_train.py
+-tempo "treino KAN"
++tempo "fase 2 (treino final)"
+ 
+ echo "=================================================="
+ echo "6.5/7 - Treinar e Avaliar Benchmark (CNN1D, LSTM, RF, XGBoost)"
+diff --git a/src/data/augment.py b/src/data/augment.py
+index 5cf9a0f5c..cb605ba0a 100644
+--- a/src/data/augment.py
++++ b/src/data/augment.py
+@@ -14,8 +14,10 @@ from collections import defaultdict
+ 
+ # Roda DEPOIS do split: lê apenas os originais dos registros de TREINO.
+ # Val e test nunca passam por aqui.
+-INPUT_DIR  = "data/processed/train_orig"
+-OUTPUT_DIR = "data/processed/split/train"
++INPUT_DIR  = os.environ.get("AUG_INPUT",  "data/processed/train_orig")
++OUTPUT_DIR = os.environ.get("AUG_OUTPUT", "data/processed/split/train")
++# Roda 2 vezes no pipeline: treino da fase 1 (20 pacientes) e treino final da
++# fase 2 (24 pacientes: AUG_INPUT=train_full_orig, AUG_OUTPUT=split/train_full).
+ SEED       = 42
+ FS         = 360
+ 
+diff --git a/src/data/split.py b/src/data/split.py
+index 7a0b15771..109663004 100644
+--- a/src/data/split.py
++++ b/src/data/split.py
+@@ -34,6 +34,8 @@ from collections import defaultdict
+ 
+ INPUT_DIR      = "data/processed/cut_beats"
+ TRAIN_ORIG_DIR = "data/processed/train_orig"
++# Treino FINAL (fase 2): treino + validação = os 24 pacientes do DS1 + marcapassos
++TRAIN_FULL_ORIG_DIR = "data/processed/train_full_orig"
+ SPLIT_DIR      = "data/processed/split"
+ 
+ SEED      = 42
+@@ -74,7 +76,7 @@ def main():
+ 
+     random.seed(SEED)
+ 
+-    for d in [TRAIN_ORIG_DIR, os.path.join(SPLIT_DIR, "val"), os.path.join(SPLIT_DIR, "test"),
++    for d in [TRAIN_ORIG_DIR, TRAIN_FULL_ORIG_DIR, os.path.join(SPLIT_DIR, "val"), os.path.join(SPLIT_DIR, "test"),
+               os.path.join(SPLIT_DIR, "train")]:
+         if os.path.exists(d):
+             shutil.rmtree(d)   # evita restos do split antigo misturados ao novo
+@@ -123,6 +125,12 @@ def main():
+                 recs_vistos[split].add(record_of(f))
+             contagem[cls][split] = len(lista)
+ 
++        # Fase 2: originais de treino + validação (24 pacientes), para o retreino final
++        dst = os.path.join(TRAIN_FULL_ORIG_DIR, cls)
++        os.makedirs(dst, exist_ok=True)
++        for f in train_files + val_files:
++            shutil.copy2(os.path.join(INPUT_DIR, cls, f), os.path.join(dst, f))
++
+     # ------------------------------------------------------------------ checagens
+     assert not desconhecidos, f"Registros fora de DS1/DS2/marcapasso: {sorted(desconhecidos)}"
+     assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
+diff --git a/src/models/kan_config.py b/src/models/kan_config.py
+index 0ca2add7e..f0bbbec96 100644
+--- a/src/models/kan_config.py
++++ b/src/models/kan_config.py
+@@ -1,29 +1,64 @@
+ # =============================================================================
+ # src/models/kan_config.py — configuração única do KAN
+ # =============================================================================
+-# Usada pelo treino, benchmark e exportação, para que todos construam
+-# exatamente a mesma arquitetura (antes ela estava repetida em 3 arquivos).
++# A configuração (arquitetura + hiperparâmetros de treino) é escolhida na
++# fase 1 (src/models/selecao_kan.py) com os pacientes de validação e salva em
++# CONFIG_PATH. O treino final, o benchmark e a exportação leem dali, então
++# todos usam exatamente o mesmo modelo.
+ # =============================================================================
++import json
++import os
++
+ from kan import KAN
+ 
+-KAN_HIDDEN = [32, 16]   # camadas ocultas: 46 -> 32 -> 16 -> 8
+-KAN_GRID   = 5
+-KAN_K      = 3
++CONFIG_PATH = "firmware/generated_headers/kan_config.json"
++
++# Configuração original do TCC (usada se a fase 1 não tiver rodado)
++CONFIG_PADRAO = {
++    "nome": "base",
++    "hidden": [32, 16],         # 46 -> 32 -> 16 -> 8
++    "grid": 5,
++    "k": 3,
++    "lr": 1e-3,
++    "batch_size": 512,
++    "lambda_l1": 1e-4,
++    "lambda_l2": 1e-4,
++    "lambda_ent": 5e-3,         # soma a entropia das previsões (incentiva confiança)
++    "pesos_fn": True,           # pesos de classe derivados de falsos negativos observados
++    "epocas": 50,               # na fase final: nº de épocas escolhido na fase 1
++}
++
++# Mantidos por compatibilidade com código que ainda importa estes nomes
++KAN_HIDDEN = CONFIG_PADRAO["hidden"]
++KAN_GRID   = CONFIG_PADRAO["grid"]
++KAN_K      = CONFIG_PADRAO["k"]
++
+ 
++def carregar_config(path=CONFIG_PATH):
++    cfg = dict(CONFIG_PADRAO)
++    if os.path.exists(path):
++        with open(path) as f:
++            cfg.update(json.load(f))
++    return cfg
+ 
+-def build_kan(n_in, n_out, fast=True):
+-    """Cria o KAN do TCC.
++
++def salvar_config(cfg, path=CONFIG_PATH):
++    os.makedirs(os.path.dirname(path), exist_ok=True)
++    with open(path, "w") as f:
++        json.dump(cfg, f, indent=2)
++
++
++def build_kan(n_in, n_out, cfg=None, fast=True, seed=1):
++    """Cria o KAN com a configuração escolhida (ou a padrão).
+ 
+     fast=True liga model.speed() do pykan: desativa o ramo simbólico (que fica
+     zerado e não contribui para a saída) e o salvamento das ativações a cada
+-    forward (usado só para gráficos). A saída é idêntica, e o treino fica
+-    ~35x mais rápido. update_grid() continua funcionando: o pykan liga o
+-    salvamento das ativações temporariamente só para ele.
+-
+-    auto_save=False evita que o pykan grave checkpoints em ./model a cada
+-    operação (as mensagens "saving model version" no log).
++    forward. A saída é idêntica e o treino fica ~35x mais rápido.
++    auto_save=False evita checkpoints em ./model a cada operação.
+     """
+-    model = KAN(width=[n_in] + KAN_HIDDEN + [n_out], grid=KAN_GRID, k=KAN_K, auto_save=False)
++    cfg = cfg or carregar_config()
++    model = KAN(width=[n_in] + list(cfg["hidden"]) + [n_out], grid=cfg["grid"], k=cfg["k"],
++                auto_save=False, seed=seed)
+     if fast:
+         model.speed()
+     return model
+diff --git a/src/models/kan_treino.py b/src/models/kan_treino.py
+new file mode 100644
+index 000000000..e023f8871
+--- /dev/null
++++ b/src/models/kan_treino.py
+@@ -0,0 +1,219 @@
++# =============================================================================
++# src/models/kan_treino.py — treino do KAN (usado nas duas fases)
++# =============================================================================
++#   Fase 1 (selecao_kan.py): treina cada configuração nos 20 pacientes de
++#     treino e escolhe a época pelo macro-F1 AAMI nos 4 pacientes de validação.
++#   Fase 2 (train_custom.py): retreina a configuração escolhida, do zero, com
++#     os 24 pacientes (treino + validação) pelo nº de épocas escolhido.
++# As funções de perda são as do treino original (F-beta + focal + BCE, com
++# pesos de classe derivados de falsos negativos observados num piloto).
++# =============================================================================
++import numpy as np
++import torch
++import torch.nn as nn
++import torch.nn.functional as F
++
++from src.analysis.aami import macro_f1_aami
++from src.models.kan_config import build_kan
++
++BETA             = 2.0
++LABEL_SMOOTH     = 0.1
++W_FBETA          = 0.34
++W_FOCAL          = 0.33
++W_BCE            = 0.33
++GRID_UPDATE_FREQ = 50
++LR_PATIENCE      = 30
++LR_FACTOR        = 0.5
++LR_MIN           = 1e-5
++
++FN_OBSERVADOS = {
++    0: 26, 1:21, 2:13, 3:11, 4:4, 5:12, 6:8, 7:14
++}
++
++GAMMA_POR_CLASSE = [3.0,2.5,2.0,2.0,1.0,2.0,1.5,2.5]
++
++def weights_from_fn(fn_dict, num_classes):
++    w = np.ones(num_classes, dtype=np.float32)
++    for cls_idx, fn in fn_dict.items():
++        w[cls_idx] = 1.0 + fn / 100.0
++    w = w / w.mean()
++    return torch.tensor(w, dtype=torch.float32)
++
++
++
++class FBetaLoss(nn.Module):
++    def __init__(self, num_classes, beta=2.0, smoothing=0.1, weight=None):
++        super().__init__()
++        self.num_classes = num_classes
++        self.beta2       = beta ** 2
++        self.smoothing   = smoothing
++        self.register_buffer('weight', weight)
++
++    def forward(self, logits, targets):
++        B, C = logits.shape
++        prob = F.softmax(logits, dim=1)
++        y = torch.zeros_like(prob)
++        y.scatter_(1, targets.unsqueeze(1), 1.0)
++        y = y * (1.0 - self.smoothing) + self.smoothing / C
++        tp = (prob * y).sum(dim=0)
++        fp = (prob * (1.0 - y)).sum(dim=0)
++        fn = ((1.0 - prob) * y).sum(dim=0)
++        num   = (1.0 + self.beta2) * tp
++        denom = (1.0 + self.beta2) * tp + self.beta2 * fn + fp + 1e-8
++        f_beta = num / denom
++        if self.weight is not None:
++            f_beta = f_beta * self.weight
++        return 1.0 - f_beta.mean()
++
++
++class FocalLossPerClass(nn.Module):
++    def __init__(self, num_classes, gamma_per_class, smoothing=0.1, weight=None):
++        super().__init__()
++        self.num_classes = num_classes
++        self.smoothing   = smoothing
++        self.register_buffer('gamma',  torch.tensor(gamma_per_class, dtype=torch.float32))
++        self.register_buffer('weight', weight)
++
++    def forward(self, logits, targets):
++        B, C = logits.shape
++        y_smooth = torch.full((B, C), self.smoothing / C, device=logits.device)
++        y_smooth.scatter_(1, targets.unsqueeze(1), 1.0 - self.smoothing + self.smoothing / C)
++        log_prob = F.log_softmax(logits, dim=1)
++        prob     = torch.exp(log_prob)
++        p_t = prob.gather(1, targets.unsqueeze(1)).squeeze(1)
++        gamma_t = self.gamma[targets]
++        focal_factor = (1.0 - p_t) ** gamma_t
++        ce           = -(y_smooth * log_prob).sum(dim=1)
++        loss         = focal_factor * ce
++        if self.weight is not None:
++            loss = loss * self.weight[targets]
++        return loss.mean()
++
++
++class BCEMulticlassLoss(nn.Module):
++    def __init__(self, num_classes, smoothing=0.1, weight=None):
++        super().__init__()
++        self.num_classes = num_classes
++        self.smoothing   = smoothing
++        self.register_buffer('weight', weight)
++
++    def forward(self, logits, targets):
++        B, C = logits.shape
++        y_onehot = torch.zeros(B, C, device=logits.device)
++        y_onehot.scatter_(1, targets.unsqueeze(1), 1.0)
++        y_smooth = y_onehot * (1.0 - self.smoothing) + self.smoothing / C
++        bce_per_sample_class = F.binary_cross_entropy_with_logits(
++            logits,
++            y_smooth,
++            reduction='none',
++        )
++        if self.weight is not None:
++            bce_per_sample_class = bce_per_sample_class * self.weight.unsqueeze(0)
++        return bce_per_sample_class.mean()
++
++
++def spline_l1_loss(model):
++    l1 = torch.tensor(0.0)
++    for layer in model.act_fun:
++        l1 = l1 + layer.coef.abs().mean()
++    return l1
++
++def spline_l2_loss(model):
++    l2 = torch.tensor(0.0)
++    for layer in model.act_fun:
++        l2 = l2 + (layer.coef ** 2).mean()
++    return l2
++
++def entropy_reg_loss(logits):
++    prob     = F.softmax(logits, dim=1)
++    log_prob = F.log_softmax(logits, dim=1)
++    return -(prob * log_prob).sum(dim=1).mean()
++
++
++def construir_perda(cfg, num_classes):
++    w = weights_from_fn(FN_OBSERVADOS, num_classes) if cfg.get("pesos_fn", True) else None
++    fbeta = FBetaLoss(num_classes, beta=BETA, smoothing=LABEL_SMOOTH, weight=w)
++    focal = FocalLossPerClass(num_classes, gamma_per_class=GAMMA_POR_CLASSE,
++                              smoothing=LABEL_SMOOTH, weight=w)
++    bce   = BCEMulticlassLoss(num_classes, smoothing=LABEL_SMOOTH, weight=w)
++
++    def total_loss(logits, targets, model):
++        l_main = (W_FBETA * fbeta(logits, targets) + W_FOCAL * focal(logits, targets)
++                  + W_BCE * bce(logits, targets))
++        l_reg  = (spline_l1_loss(model) * cfg["lambda_l1"] + spline_l2_loss(model) * cfg["lambda_l2"]
++                  + entropy_reg_loss(logits) * cfg["lambda_ent"])
++        return l_main + l_reg
++    return total_loss
++
++
++def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
++                seed=0, imprimir_cada=10, prefixo=""):
++    """Treina um KAN. Com X_val: guarda o estado da época de maior macro-F1
++    AAMI na validação. Sem X_val: devolve o estado da última época.
++
++    Retorna dict com model (no estado escolhido), best_epoch, best_f1, history.
++    """
++    torch.manual_seed(seed)
++    np.random.seed(seed)
++    nomes = np.array(class_names).astype(str)
++    num_classes = len(class_names)
++
++    model = build_kan(X_tr.shape[1], num_classes, cfg)
++    perda = construir_perda(cfg, num_classes)
++    opt   = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
++    usa_val = X_val is not None
++    sched = (torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", patience=LR_PATIENCE,
++                                                        factor=LR_FACTOR, min_lr=LR_MIN)
++             if usa_val else None)
++    loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(X_tr, y_tr),
++                                         batch_size=cfg["batch_size"], shuffle=True,
++                                         generator=torch.Generator().manual_seed(seed))
++    y_val_nomes = nomes[y_val.numpy()] if usa_val else None
++
++    hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
++            "val_se_S": [], "val_se_V": []}
++    best = {"f1": -1.0, "epoch": epocas, "state": None}
++
++    for ep in range(1, epocas + 1):
++        if ep % GRID_UPDATE_FREQ == 0:
++            model.train()
++            with torch.no_grad():
++                model.update_grid(X_tr)
++        model.train()
++        soma, nb = 0.0, 0
++        for xb, yb in loader:
++            opt.zero_grad()
++            loss = perda(model(xb), yb, model)
++            loss.backward()
++            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
++            opt.step()
++            soma += loss.item(); nb += 1
++
++        model.eval()
++        with torch.no_grad():
++            tr_acc = (torch.argmax(model(X_tr), 1) == y_tr).float().mean().item()
++            if usa_val:
++                pv = torch.argmax(model(X_val), 1)
++                v_acc = (pv == y_val).float().mean().item()
++                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()])
++        hist["epoch"].append(ep); hist["train_loss"].append(soma / nb); hist["train_acc"].append(tr_acc)
++        if usa_val:
++            hist["val_acc"].append(v_acc); hist["val_f1_aami"].append(v_f1)
++            hist["val_se_S"].append(v_aami.get("S", {}).get("Se", float("nan")))
++            hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
++            sched.step(v_f1)
++            if v_f1 > best["f1"]:
++                best = {"f1": v_f1, "epoch": ep,
++                        "state": {k: v.clone() for k, v in model.state_dict().items()}}
++        if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):
++            linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
++            if usa_val:
++                linha += (f" | acc val {v_acc * 100:6.2f}% | F1-AAMI val {v_f1:5.1f}%"
++                          f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%")
++                linha += " ◄" if ep == best["epoch"] else ""
++            print(linha, flush=True)
++
++    if usa_val and best["state"] is not None:
++        model.load_state_dict(best["state"])
++    return {"model": model, "best_epoch": best["epoch"] if usa_val else epocas,
++            "best_f1": best["f1"] if usa_val else None, "history": hist}
+diff --git a/src/models/pipeline_kan.py b/src/models/pipeline_kan.py
+index 3b1e7d0ab..4673dabf0 100644
+--- a/src/models/pipeline_kan.py
++++ b/src/models/pipeline_kan.py
+@@ -81,37 +81,62 @@ print("=" * 60)
+ print("Carregando datasets...")
+ print("=" * 60)
+ 
+-print("Train:")
++print("Train (fase 1 — 20 pacientes):")
+ X_train, y_train, r_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
++print("Train final (fase 2 — 24 pacientes):")
++X_full,  y_full,  r_full  = build_dataset(os.path.join(DATASET_ROOT, "train_full"))
+ print("Val:")
+ X_val,   y_val,   r_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
+ print("Test:")
+ X_test,  y_test,  r_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+ 
+-print(f"\nTreino    : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
+-print(f"Validacao : {X_val.shape[0]:>6} amostras | {X_val.shape[1]} features")
+-print(f"Teste     : {X_test.shape[0]:>6} amostras | {X_test.shape[1]} features")
++print(f"\nTreino fase 1 : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
++print(f"Treino final  : {X_full.shape[0]:>6} amostras")
++print(f"Validacao     : {X_val.shape[0]:>6} amostras")
++print(f"Teste         : {X_test.shape[0]:>6} amostras")
+ 
+ assert X_train.shape[1] == N_FEATURES, (
+     f"Esperado {N_FEATURES} features, obtido {X_train.shape[1]}."
+ )
+ 
+-encoder      = LabelEncoder()
+-y_train_enc  = encoder.fit_transform(y_train)
+-y_val_enc    = encoder.transform(y_val)
+-y_test_enc   = encoder.transform(y_test)
+-num_classes  = len(encoder.classes_)
++encoder      = LabelEncoder().fit(sorted(set(y_full) | set(y_test)))
+ class_names  = list(encoder.classes_)
++num_classes  = len(class_names)
++enc = encoder.transform
+ 
+-scaler         = StandardScaler()
+-X_train_scaled = scaler.fit_transform(X_train)
++npy_dir = DATASET_ROOT
++os.makedirs(npy_dir, exist_ok=True)
++salvar = lambda nome, arr: np.save(os.path.join(npy_dir, f"{nome}.npy"), arr)
++
++# ---- FASE 1 (escolha da configuração): StandardScaler ajustado só nos 20
++#      pacientes de treino; a validação é escalonada com ele.
++scaler_sel = StandardScaler().fit(X_train)
++salvar("X_train_sel", scaler_sel.transform(X_train)); salvar("y_train_sel", enc(y_train))
++salvar("X_val_sel",   scaler_sel.transform(X_val));   salvar("y_val_sel",   enc(y_val))
++
++# ---- FINAL (treino com 24 pacientes, benchmark, teste e ESP32): scaler
++#      ajustado nos 24 pacientes. É este scaler.pkl que vai para o firmware.
++scaler = StandardScaler().fit(X_full)
++X_train_scaled = scaler.transform(X_full)
+ X_val_scaled   = scaler.transform(X_val)
+ X_test_scaled  = scaler.transform(X_test)
++y_train_enc, y_val_enc, y_test_enc = enc(y_full), enc(y_val), enc(y_test)
+ 
+ os.makedirs("firmware/generated_headers", exist_ok=True)
+ joblib.dump(scaler,  "firmware/generated_headers/scaler.pkl")
+ joblib.dump(encoder, "firmware/generated_headers/encoder.pkl")
+-print("Scaler e encoder salvos em firmware/generated_headers/")
++print("Scaler (24 pacientes) e encoder salvos em firmware/generated_headers/")
++
++salvar("X_train", X_train_scaled); salvar("y_train", y_train_enc)
++salvar("X_val",   X_val_scaled);   salvar("y_val",   y_val_enc)
++salvar("X_test",  X_test_scaled);  salvar("y_test",  y_test_enc)
++# Paciente de origem de cada linha (para diagnósticos por paciente)
++salvar("r_train", r_full); salvar("r_val", r_val); salvar("r_test", r_test)
++salvar("r_train_sel", r_train)
++
++print(f"\nArrays .npy salvos em {npy_dir}/")
++print(f"  fase 1 : X_train_sel {X_train.shape} | X_val_sel {X_val.shape}")
++print(f"  final  : X_train {X_train_scaled.shape} | X_val {X_val_scaled.shape} | X_test {X_test_scaled.shape}")
+ 
+ X_train_t = torch.tensor(X_train_scaled, dtype=torch.float32)
+ X_val_t   = torch.tensor(X_val_scaled,   dtype=torch.float32)
+@@ -119,43 +144,10 @@ X_test_t  = torch.tensor(X_test_scaled,  dtype=torch.float32)
+ y_train_t = torch.tensor(y_train_enc,    dtype=torch.long)
+ y_val_t   = torch.tensor(y_val_enc,      dtype=torch.long)
+ y_test_t  = torch.tensor(y_test_enc,     dtype=torch.long)
+-
+-
+-# KAN
+ n_features = X_train_t.shape[1]
+-
+ model = build_kan(n_features, num_classes)
+-
+-print(f"\nArquitetura KAN: {n_features} -> 32 -> 16 -> {num_classes}")
+-
+-dataset = {
+-    'train_input': X_train_t,
+-    'train_label': y_train_t,
+-    'test_input':  X_val_t,
+-    'test_label':  y_val_t,
+-}
+-
+-# Salva arrays .npy para o benchmark.py consumir
+-import numpy as np
+-
+-npy_dir = DATASET_ROOT
+-os.makedirs(npy_dir, exist_ok=True)
+-
+-np.save(os.path.join(npy_dir, "X_train.npy"), X_train_scaled)
+-np.save(os.path.join(npy_dir, "y_train.npy"), y_train_enc)
+-np.save(os.path.join(npy_dir, "X_val.npy"),   X_val_scaled)
+-np.save(os.path.join(npy_dir, "y_val.npy"),   y_val_enc)
+-np.save(os.path.join(npy_dir, "X_test.npy"),  X_test_scaled)
+-np.save(os.path.join(npy_dir, "y_test.npy"),  y_test_enc)
+-# Paciente de origem de cada linha (para diagnósticos por paciente)
+-np.save(os.path.join(npy_dir, "r_train.npy"), r_train)
+-np.save(os.path.join(npy_dir, "r_val.npy"),   r_val)
+-np.save(os.path.join(npy_dir, "r_test.npy"),  r_test)
+-
+-print(f"\nArrays .npy salvos em {npy_dir}/")
+-print(f"  X_train : {X_train_scaled.shape}")
+-print(f"  X_val   : {X_val_scaled.shape}")
+-print(f"  X_test  : {X_test_scaled.shape}")
++dataset = {'train_input': X_train_t, 'train_label': y_train_t,
++           'test_input': X_val_t, 'test_label': y_val_t}
+ 
+ print("\nModelo criado. Execute src/models/train_custom.py para treinar.")
+ print("Variaveis disponiveis no escopo:")
+diff --git a/src/models/selecao_kan.py b/src/models/selecao_kan.py
+new file mode 100644
+index 000000000..1bd923bf2
+--- /dev/null
++++ b/src/models/selecao_kan.py
+@@ -0,0 +1,96 @@
++# =============================================================================
++# src/models/selecao_kan.py — FASE 1: escolha da configuração do KAN
++# =============================================================================
++# Treina cada configuração candidata nos 20 pacientes de treino e mede o
++# macro-F1 AAMI nos 4 pacientes de validação (201, 220, 223, 106), que ficam
++# fora do treino. A melhor configuração e a melhor época são salvas em
++# firmware/generated_headers/kan_config.json e usadas na FASE 2
++# (train_custom.py), que retreina com os 24 pacientes.
++#
++# O conjunto de teste NÃO é usado aqui.
++# =============================================================================
++import os
++
++import joblib
++import matplotlib
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++import numpy as np
++import pandas as pd
++import torch
++
++from src.models.kan_config import CONFIG_PADRAO, salvar_config
++from src.models.kan_treino import treinar_kan
++
++SPLIT_DIR   = "data/processed/split"
++SAIDA       = "benchmark_resultados"
++EPOCAS_SEL  = int(os.environ.get("SELECAO_EPOCAS", 40))   # a validação estabiliza por volta da época 20
++
++CANDIDATAS = [
++    {"nome": "base"},
++    {"nome": "menor (16-8)",          "hidden": [16, 8]},
++    {"nome": "grid 3",                "grid": 3},
++    {"nome": "regularização forte",   "lambda_l1": 1e-3, "lambda_l2": 1e-3},
++    {"nome": "sem termo de entropia", "lambda_ent": 0.0},
++    {"nome": "sem pesos de FN",       "pesos_fn": False},
++]
++
++
++def carregar(nome):
++    X = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"X_{nome}.npy")), dtype=torch.float32)
++    y = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"y_{nome}.npy")), dtype=torch.long)
++    return X, y
++
++
++def main():
++    torch.set_num_threads(os.cpu_count() or 1)
++    os.makedirs(SAIDA, exist_ok=True)
++    class_names = list(joblib.load("firmware/generated_headers/encoder.pkl").classes_)
++    X_tr, y_tr   = carregar("train_sel")
++    X_val, y_val = carregar("val_sel")
++    print(f"Fase 1 — treino: {tuple(X_tr.shape)} (20 pacientes) | validação: {tuple(X_val.shape)}"
++          f" (4 pacientes) | {len(CANDIDATAS)} configurações x {EPOCAS_SEL} épocas")
++
++    linhas, curvas = [], {}
++    for i, extra in enumerate(CANDIDATAS, 1):
++        cfg = {**CONFIG_PADRAO, **extra}
++        print(f"\n[{i}/{len(CANDIDATAS)}] {cfg['nome']}: hidden={cfg['hidden']} grid={cfg['grid']} "
++              f"L1={cfg['lambda_l1']} L2={cfg['lambda_l2']} ent={cfg['lambda_ent']} pesos_fn={cfg['pesos_fn']}")
++        r = treinar_kan(X_tr, y_tr, cfg, class_names, EPOCAS_SEL, X_val, y_val, prefixo="   ")
++        h = r["history"]
++        k = r["best_epoch"] - 1
++        linhas.append({"config": cfg["nome"], "melhor_epoca": r["best_epoch"],
++                       "macro_f1_aami_val": r["best_f1"], "se_S_val": h["val_se_S"][k],
++                       "se_V_val": h["val_se_V"][k], "acc_val": 100 * h["val_acc"][k],
++                       "acc_treino": 100 * h["train_acc"][k], "cfg": cfg})
++        curvas[cfg["nome"]] = h["val_f1_aami"]
++
++    tab = pd.DataFrame(linhas).sort_values("macro_f1_aami_val", ascending=False)
++    print("\n" + "=" * 86)
++    print("FASE 1 — CONFIGURAÇÕES NOS PACIENTES DE VALIDAÇÃO (teste não usado)")
++    print("=" * 86)
++    print(f"{'Configuração':<24}{'época':>7}{'F1-AAMI':>10}{'Se S':>8}{'Se V':>8}{'Acc val':>9}{'Acc treino':>12}")
++    for _, l in tab.iterrows():
++        print(f"{l['config']:<24}{l['melhor_epoca']:>7}{l['macro_f1_aami_val']:>9.1f}%{l['se_S_val']:>7.1f}%"
++              f"{l['se_V_val']:>7.1f}%{l['acc_val']:>8.1f}%{l['acc_treino']:>11.1f}%")
++    tab.drop(columns="cfg").round(2).to_csv(os.path.join(SAIDA, "selecao_kan.csv"), index=False)
++
++    escolhida = dict(tab.iloc[0]["cfg"])
++    escolhida["epocas"] = int(tab.iloc[0]["melhor_epoca"])
++    escolhida["macro_f1_aami_val"] = round(float(tab.iloc[0]["macro_f1_aami_val"]), 2)
++    salvar_config(escolhida)
++    print(f"\nEscolhida: '{escolhida['nome']}' com {escolhida['epocas']} épocas "
++          f"(macro-F1 AAMI na validação = {escolhida['macro_f1_aami_val']:.1f}%)")
++    print("Salva em firmware/generated_headers/kan_config.json — a fase 2 retreina com os 24 pacientes.")
++
++    plt.figure(figsize=(10, 5))
++    for nome, c in curvas.items():
++        plt.plot(range(1, len(c) + 1), c, label=nome)
++    plt.xlabel("época"); plt.ylabel("macro-F1 AAMI na validação (%)")
++    plt.title("Fase 1 — escolha da configuração (pacientes de validação)")
++    plt.grid(alpha=0.3); plt.legend(fontsize=8)
++    plt.tight_layout(); plt.savefig(os.path.join(SAIDA, "selecao_kan.png"), dpi=120)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/models/train_custom.py b/src/models/train_custom.py
+index 8c0d77158..2a097572b 100644
+--- a/src/models/train_custom.py
++++ b/src/models/train_custom.py
+@@ -1,346 +1,59 @@
+ # =============================================================================
+-# treino_customizado.py (moved to src/models/train_custom.py)
++# src/models/train_custom.py — FASE 2: treino final do KAN
+ # =============================================================================
+-import os
+-import torch
+-import torch.nn as nn
+-import torch.nn.functional as F
+-import numpy as np
+-import matplotlib.pyplot as plt
+-from sklearn.metrics import classification_report
+-import joblib
+-from src.models.kan_config import build_kan
+-from src.analysis.aami import macro_f1_aami
+-
+-# Lê as features já extraídas e escalonadas pela etapa 5 (pipeline_kan.py).
+-# Antes este script importava pipeline_kan, o que refazia a extração de
+-# features de todos os ~113 mil batimentos uma segunda vez.
+-SPLIT_DIR = "data/processed/split"
+-encoder     = joblib.load("firmware/generated_headers/encoder.pkl")
+-class_names = list(encoder.classes_)
+-num_classes = len(class_names)
+-
+-def _carregar(nome):
+-    X = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"X_{nome}.npy")), dtype=torch.float32)
+-    y = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"y_{nome}.npy")), dtype=torch.long)
+-    return X, y
+-
+-X_train_t, y_train_t = _carregar("train")
+-X_val_t,   y_val_t   = _carregar("val")
+-print(f"Treino: {tuple(X_train_t.shape)} | Validação: {tuple(X_val_t.shape)} | classes: {class_names}")
+-
+-torch.set_num_threads(os.cpu_count() or 1)
+-model = build_kan(X_train_t.shape[1], num_classes)   # modo rápido (model.speed())
+-
+-# =============================================================================
+-# HYPERPARAMS (kept as in original)
++# Retreina do zero a configuração escolhida na fase 1 (selecao_kan.py) com os
++# 24 pacientes de treino (os 20 de treino + os 4 de validação), pelo número
++# de épocas escolhido na fase 1. Nada é escolhido aqui: os 4 pacientes de
++# validação voltam só como dados de treino. O teste não é usado.
++#
++# Saída: firmware/generated_headers/kan_best_state.pt (lido pelo benchmark e
++# pela exportação para o ESP32).
+ # =============================================================================
++import os
+ 
+-EPOCHS           = 50
+-BATCH_SIZE       = 512
+-LR               = 1e-3
+-LR_PATIENCE      = 30
+-LR_FACTOR        = 0.5
+-LR_MIN           = 1e-5
+-
+-BETA             = 2.0
+-LABEL_SMOOTH     = 0.1
+-LAMBDA_L1        = 1e-4
+-LAMBDA_L2        = 1e-4
+-LAMBDA_ENT       = 5e-3
+-
+-W_FBETA          = 0.34
+-W_FOCAL          = 0.33
+-W_BCE            = 0.33
+-
+-UPDATE_GRID      = True
+-GRID_UPDATE_FREQ = 50
+-
+-PRINT_EVERY      = 20
+-SAVE_BEST        = True
+-
+-FN_OBSERVADOS = {
+-    0: 26, 1:21, 2:13, 3:11, 4:4, 5:12, 6:8, 7:14
+-}
+-
+-GAMMA_POR_CLASSE = [3.0,2.5,2.0,2.0,1.0,2.0,1.5,2.5]
+-
+-def weights_from_fn(fn_dict, num_classes):
+-    w = np.ones(num_classes, dtype=np.float32)
+-    for cls_idx, fn in fn_dict.items():
+-        w[cls_idx] = 1.0 + fn / 100.0
+-    w = w / w.mean()
+-    return torch.tensor(w, dtype=torch.float32)
+-
+-class_weights = weights_from_fn(FN_OBSERVADOS, num_classes)
+-
+-
+-class FBetaLoss(nn.Module):
+-    def __init__(self, num_classes, beta=2.0, smoothing=0.1, weight=None):
+-        super().__init__()
+-        self.num_classes = num_classes
+-        self.beta2       = beta ** 2
+-        self.smoothing   = smoothing
+-        self.register_buffer('weight', weight)
+-
+-    def forward(self, logits, targets):
+-        B, C = logits.shape
+-        prob = F.softmax(logits, dim=1)
+-        y = torch.zeros_like(prob)
+-        y.scatter_(1, targets.unsqueeze(1), 1.0)
+-        y = y * (1.0 - self.smoothing) + self.smoothing / C
+-        tp = (prob * y).sum(dim=0)
+-        fp = (prob * (1.0 - y)).sum(dim=0)
+-        fn = ((1.0 - prob) * y).sum(dim=0)
+-        num   = (1.0 + self.beta2) * tp
+-        denom = (1.0 + self.beta2) * tp + self.beta2 * fn + fp + 1e-8
+-        f_beta = num / denom
+-        if self.weight is not None:
+-            f_beta = f_beta * self.weight
+-        return 1.0 - f_beta.mean()
+-
+-
+-class FocalLossPerClass(nn.Module):
+-    def __init__(self, num_classes, gamma_per_class, smoothing=0.1, weight=None):
+-        super().__init__()
+-        self.num_classes = num_classes
+-        self.smoothing   = smoothing
+-        self.register_buffer('gamma',  torch.tensor(gamma_per_class, dtype=torch.float32))
+-        self.register_buffer('weight', weight)
+-
+-    def forward(self, logits, targets):
+-        B, C = logits.shape
+-        y_smooth = torch.full((B, C), self.smoothing / C, device=logits.device)
+-        y_smooth.scatter_(1, targets.unsqueeze(1), 1.0 - self.smoothing + self.smoothing / C)
+-        log_prob = F.log_softmax(logits, dim=1)
+-        prob     = torch.exp(log_prob)
+-        p_t = prob.gather(1, targets.unsqueeze(1)).squeeze(1)
+-        gamma_t = self.gamma[targets]
+-        focal_factor = (1.0 - p_t) ** gamma_t
+-        ce           = -(y_smooth * log_prob).sum(dim=1)
+-        loss         = focal_factor * ce
+-        if self.weight is not None:
+-            loss = loss * self.weight[targets]
+-        return loss.mean()
+-
+-
+-class BCEMulticlassLoss(nn.Module):
+-    def __init__(self, num_classes, smoothing=0.1, weight=None):
+-        super().__init__()
+-        self.num_classes = num_classes
+-        self.smoothing   = smoothing
+-        self.register_buffer('weight', weight)
+-
+-    def forward(self, logits, targets):
+-        B, C = logits.shape
+-        y_onehot = torch.zeros(B, C, device=logits.device)
+-        y_onehot.scatter_(1, targets.unsqueeze(1), 1.0)
+-        y_smooth = y_onehot * (1.0 - self.smoothing) + self.smoothing / C
+-        bce_per_sample_class = F.binary_cross_entropy_with_logits(
+-            logits,
+-            y_smooth,
+-            reduction='none',
+-        )
+-        if self.weight is not None:
+-            bce_per_sample_class = bce_per_sample_class * self.weight.unsqueeze(0)
+-        return bce_per_sample_class.mean()
+-
+-
+-fbeta_loss = FBetaLoss(num_classes=num_classes, beta=BETA, smoothing=LABEL_SMOOTH, weight=class_weights)
+-focal_loss = FocalLossPerClass(num_classes=num_classes, gamma_per_class=GAMMA_POR_CLASSE, smoothing=LABEL_SMOOTH, weight=class_weights)
+-bce_loss = BCEMulticlassLoss(num_classes=num_classes, smoothing=LABEL_SMOOTH, weight=class_weights)
+-
+-def spline_l1_loss(model):
+-    l1 = torch.tensor(0.0)
+-    for layer in model.act_fun:
+-        l1 = l1 + layer.coef.abs().mean()
+-    return l1
+-
+-def spline_l2_loss(model):
+-    l2 = torch.tensor(0.0)
+-    for layer in model.act_fun:
+-        l2 = l2 + (layer.coef ** 2).mean()
+-    return l2
+-
+-def entropy_reg_loss(logits):
+-    prob     = F.softmax(logits, dim=1)
+-    log_prob = F.log_softmax(logits, dim=1)
+-    return -(prob * log_prob).sum(dim=1).mean()
+-
+-def total_loss(logits, targets, model):
+-    l_fbeta  = fbeta_loss(logits, targets)
+-    l_focal  = focal_loss(logits, targets)
+-    l_bce    = bce_loss(logits, targets)
+-    l_main   = W_FBETA * l_fbeta + W_FOCAL * l_focal + W_BCE * l_bce
+-    l_l1     = spline_l1_loss(model)    * LAMBDA_L1
+-    l_l2     = spline_l2_loss(model)    * LAMBDA_L2
+-    l_ent    = entropy_reg_loss(logits) * LAMBDA_ENT
+-    total    = l_main + l_l1 + l_l2 + l_ent
+-    return total, {'fbeta': l_fbeta.item(), 'focal': l_focal.item(), 'bce': l_bce.item(), 'l1': l_l1.item(), 'l2': l_l2.item(), 'ent': l_ent.item(), 'total': total.item()}
+-
+-
+-train_dataset = torch.utils.data.TensorDataset(X_train_t, y_train_t)
+-train_loader  = torch.utils.data.DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, drop_last=False)
+-
+-optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+-
+-scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='max', patience=LR_PATIENCE, factor=LR_FACTOR, min_lr=LR_MIN)
+-
+-def evaluate(model, X, y):
+-    model.eval()
+-    with torch.no_grad():
+-        logits   = model(X)
+-        loss_val, _ = total_loss(logits, y, model)
+-        preds    = torch.argmax(logits, dim=1)
+-        acc      = (preds == y).float().mean().item()
+-        recalls = []
+-        for c in range(num_classes):
+-            mask     = (y == c)
+-            if mask.sum() == 0:
+-                recalls.append(0.0)
+-                continue
+-            correct  = (preds[mask] == c).float().sum()
+-            recalls.append((correct / mask.sum()).item())
+-    return acc, loss_val.item(), recalls
+-
+-history = {'epoch': [], 'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': [], 'val_f1_aami': [], 'lr': [], 'fbeta': [], 'focal': [], 'bce': [], 'l1': [], 'l2': [], 'ent': [], 'val_recalls': [],}
+-
+-# Critério de escolha da melhor época: macro-F1 AAMI (N, S, V, F) nos
+-# pacientes de validação. A acurácia era dominada pela classe N (~70% dos
+-# batimentos) e não refletia S e V, que são as métricas principais da norma.
+-best_val_f1  = -1.0
+-best_epoch   = 0
+-best_state   = None
+-nomes_classes = np.array(class_names).astype(str)
+-y_val_nomes   = nomes_classes[y_val_t.numpy()]
+-
+-
+-def f1_aami_validacao(model):
+-    model.eval()
+-    with torch.no_grad():
+-        pred = torch.argmax(model(X_val_t), dim=1).numpy()
+-    return macro_f1_aami(y_val_nomes, nomes_classes[pred])
+-
+-print("\n" + "=" * 75)
+-print("Iniciando loop de treino com foco em redução de Falsos Negativos")
+-print("=" * 75)
+-print(f"{'Época':>6} | {'T-Loss':>8} | {'T-Acc':>7} | {'V-Loss':>8} | {'V-Acc':>7} | {'LR':>8} | F1-AAMI  Se S  Se V")
+-print("-" * 75)
+-
+-for epoch in range(1, EPOCHS + 1):
+-    if UPDATE_GRID and epoch % GRID_UPDATE_FREQ == 0:
+-        model.train()
+-        with torch.no_grad():
+-            model.update_grid(X_train_t)
+-
+-    model.train()
+-    epoch_losses = {'fbeta': 0, 'focal': 0, 'bce': 0, 'l1': 0, 'l2': 0, 'ent': 0, 'total': 0}
+-    n_batches = 0
+-
+-    for X_batch, y_batch in train_loader:
+-        optimizer.zero_grad()
+-        logits = model(X_batch)
+-        loss, components = total_loss(logits, y_batch, model)
+-        loss.backward()
+-        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+-        optimizer.step()
+-        for k_name, v in components.items():
+-            epoch_losses[k_name] += v
+-        n_batches += 1
+-
+-    for k_name in epoch_losses:
+-        epoch_losses[k_name] /= n_batches
+-
+-    train_acc, train_loss, _        = evaluate(model, X_train_t, y_train_t)
+-    val_acc,   val_loss,   val_rec  = evaluate(model, X_val_t,   y_val_t)
+-
+-    val_f1, val_aami = f1_aami_validacao(model)
+-
+-    current_lr = optimizer.param_groups[0]['lr']
+-    scheduler.step(val_f1)
+-
+-    if SAVE_BEST and val_f1 > best_val_f1:
+-        best_val_f1  = val_f1
+-        best_epoch   = epoch
+-        best_state   = {k: v.clone() for k, v in model.state_dict().items()}
+-
+-    history['epoch'].append(epoch)
+-    history['train_loss'].append(train_loss)
+-    history['train_acc'].append(train_acc)
+-    history['val_loss'].append(val_loss)
+-    history['val_acc'].append(val_acc)
+-    history['val_f1_aami'].append(val_f1)
+-    history['lr'].append(current_lr)
+-    history['val_recalls'].append(val_rec)
+-    for k_name in ['fbeta', 'focal', 'bce', 'l1', 'l2', 'ent']:
+-        history[k_name].append(epoch_losses[k_name])
+-
+-    if epoch % PRINT_EVERY == 0 or epoch == 1:
+-        marker = " ◄" if epoch == best_epoch else ""
+-        se = lambda c: val_aami[c]['Se'] if c in val_aami else float('nan')
+-        print(f"{epoch:>6} | {train_loss:>8.4f} | {train_acc*100:>6.2f}% | "
+-              f"{val_loss:>8.4f} | {val_acc*100:>6.2f}% | "
+-              f"{current_lr:>8.2e} | "
+-              f"{val_f1:>6.1f}% {se('S'):>5.1f}% {se('V'):>5.1f}%{marker}")
+-
+-print("-" * 75)
+-print(f"Melhor macro-F1 AAMI na validação: {best_val_f1:.2f}% na época {best_epoch}")
+-
+-if SAVE_BEST and best_state is not None:
+-    model.load_state_dict(best_state)
+-    print("Modelo restaurado para o melhor checkpoint.")
+-    os.makedirs("firmware/generated_headers", exist_ok=True)
+-    torch.save(best_state, "firmware/generated_headers/kan_best_state.pt")
+-    print("Salvo em firmware/generated_headers/kan_best_state.pt")
+-
+-model.eval()
+-with torch.no_grad():
+-    y_pred_idx    = torch.argmax(model(X_val_t), dim=1).numpy()
+-
+-y_pred_labels = encoder.inverse_transform(y_pred_idx)
+-
+-print("\n" + "=" * 65)
+-print("RELATÓRIO FINAL — CONJUNTO DE VALIDAÇÃO")
+-print("=" * 65)
+-y_true_labels = encoder.inverse_transform(y_val_t.numpy())
+-
+-# Só as classes presentes nos pacientes de validação (eles não têm todas as 8)
+-presentes = [c for c in class_names if c in set(y_true_labels)]
+-print(classification_report(
+-    y_true_labels,
+-    y_pred_labels,
+-    labels=presentes,
+-    target_names=[str(c) for c in presentes],
+-    digits=4,
+-    zero_division=0,
+-))
+-f1_final, aami_final = f1_aami_validacao(model)
+-print(f"AAMI na validação — macro-F1 = {f1_final:.2f}%")
+-for c, m in aami_final.items():
+-    print(f"  {c}: n={m['n']:>5}  Se={m['Se']:5.1f}%  +P={m['+P']:5.1f}%  F1={m['F1']:5.1f}%")
+-fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+-fig.suptitle("Treino do KAN — validação em pacientes fora do treino", fontsize=13)
+-epochs_list = history['epoch']
+-
+-ax = axes[0]
+-ax.plot(epochs_list, history['train_loss'], label="treino")
+-ax.plot(epochs_list, history['val_loss'], label="validação (pacientes novos)")
+-ax.set_title("Loss"); ax.set_xlabel("época"); ax.legend()
+-
+-ax = axes[1]
+-ax.plot(epochs_list, np.array(history['train_acc']) * 100, label="treino")
+-ax.plot(epochs_list, np.array(history['val_acc']) * 100, label="validação")
+-ax.set_title("Acurácia (8 classes, %)"); ax.set_xlabel("época"); ax.legend()
+-
+-ax = axes[2]
+-ax.plot(epochs_list, history['val_f1_aami'], color="tab:green", label="validação")
+-ax.set_title("Macro-F1 AAMI na validação (%) — critério de seleção"); ax.set_xlabel("época")
+-ax.legend()
++import joblib
++import matplotlib
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++import numpy as np
++import torch
+ 
+-for ax in axes:
+-    ax.axvline(best_epoch, color="gray", ls="--", lw=1)
+-    ax.grid(alpha=0.3)
+-plt.tight_layout()
+-plt.savefig("firmware/generated_headers/treino_customizado.png", dpi=150)
+-plt.show()
+-print("Gráfico salvo em firmware/generated_headers/treino_customizado.png")
++from src.models.kan_config import CONFIG_PATH, carregar_config
++from src.models.kan_treino import treinar_kan
++
++SPLIT_DIR  = "data/processed/split"
++STATE_PATH = "firmware/generated_headers/kan_best_state.pt"
++
++
++def main():
++    torch.set_num_threads(os.cpu_count() or 1)
++    class_names = list(joblib.load("firmware/generated_headers/encoder.pkl").classes_)
++    X = torch.tensor(np.load(os.path.join(SPLIT_DIR, "X_train.npy")), dtype=torch.float32)
++    y = torch.tensor(np.load(os.path.join(SPLIT_DIR, "y_train.npy")), dtype=torch.long)
++    pacientes = sorted({str(r).split("_")[0] for r in np.load(os.path.join(SPLIT_DIR, "r_train.npy"))})
++
++    cfg = carregar_config()
++    origem = "fase 1" if os.path.exists(CONFIG_PATH) else "padrão (fase 1 não rodou)"
++    print(f"Fase 2 — configuração '{cfg['nome']}' ({origem}): hidden={cfg['hidden']} grid={cfg['grid']} "
++          f"| {cfg['epocas']} épocas")
++    print(f"Treino final: {tuple(X.shape)} | {len(pacientes)} pacientes: {pacientes}")
++
++    r = treinar_kan(X, y, cfg, class_names, cfg["epocas"], prefixo="   ")
++    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
++    torch.save(r["model"].state_dict(), STATE_PATH)
++    print(f"Modelo final salvo em {STATE_PATH}")
++
++    h = r["history"]
++    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
++    axes[0].plot(h["epoch"], h["train_loss"]); axes[0].set_title("Loss de treino (24 pacientes)")
++    axes[1].plot(h["epoch"], np.array(h["train_acc"]) * 100); axes[1].set_title("Acurácia de treino (%)")
++    for ax in axes:
++        ax.set_xlabel("época"); ax.grid(alpha=0.3)
++    fig.suptitle(f"Fase 2 — treino final do KAN ('{cfg['nome']}', {cfg['epocas']} épocas)")
++    plt.tight_layout()
++    plt.savefig("firmware/generated_headers/treino_customizado.png", dpi=120)
++    print("Gráfico salvo em firmware/generated_headers/treino_customizado.png")
++
++
++if __name__ == "__main__":
++    main()

@@ -14,8 +14,10 @@ from collections import defaultdict
 
 # Roda DEPOIS do split: lê apenas os originais dos registros de TREINO.
 # Val e test nunca passam por aqui.
-INPUT_DIR  = "data/processed/train_orig"
-OUTPUT_DIR = "data/processed/split/train"
+INPUT_DIR  = os.environ.get("AUG_INPUT",  "data/processed/train_orig")
+OUTPUT_DIR = os.environ.get("AUG_OUTPUT", "data/processed/split/train")
+# Roda 2 vezes no pipeline: treino da fase 1 (20 pacientes) e treino final da
+# fase 2 (24 pacientes: AUG_INPUT=train_full_orig, AUG_OUTPUT=split/train_full).
 SEED       = 42
 FS         = 360
 

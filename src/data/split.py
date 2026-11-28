@@ -34,6 +34,8 @@ from collections import defaultdict
 
 INPUT_DIR      = "data/processed/cut_beats"
 TRAIN_ORIG_DIR = "data/processed/train_orig"
+# Treino FINAL (fase 2): treino + validação = os 24 pacientes do DS1 + marcapassos
+TRAIN_FULL_ORIG_DIR = "data/processed/train_full_orig"
 SPLIT_DIR      = "data/processed/split"
 
 SEED      = 42
@@ -74,7 +76,7 @@ def main():
 
     random.seed(SEED)
 
-    for d in [TRAIN_ORIG_DIR, os.path.join(SPLIT_DIR, "val"), os.path.join(SPLIT_DIR, "test"),
+    for d in [TRAIN_ORIG_DIR, TRAIN_FULL_ORIG_DIR, os.path.join(SPLIT_DIR, "val"), os.path.join(SPLIT_DIR, "test"),
               os.path.join(SPLIT_DIR, "train")]:
         if os.path.exists(d):
             shutil.rmtree(d)   # evita restos do split antigo misturados ao novo
@@ -122,6 +124,12 @@ def main():
                 shutil.copy2(os.path.join(INPUT_DIR, cls, f), os.path.join(dst, f))
                 recs_vistos[split].add(record_of(f))
             contagem[cls][split] = len(lista)
+
+        # Fase 2: originais de treino + validação (24 pacientes), para o retreino final
+        dst = os.path.join(TRAIN_FULL_ORIG_DIR, cls)
+        os.makedirs(dst, exist_ok=True)
+        for f in train_files + val_files:
+            shutil.copy2(os.path.join(INPUT_DIR, cls, f), os.path.join(dst, f))
 
     # ------------------------------------------------------------------ checagens
     assert not desconhecidos, f"Registros fora de DS1/DS2/marcapasso: {sorted(desconhecidos)}"

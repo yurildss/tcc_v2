@@ -1,0 +1,219 @@
+# =============================================================================
+# src/models/kan_treino.py — treino do KAN (usado nas duas fases)
+# =============================================================================
+#   Fase 1 (selecao_kan.py): treina cada configuração nos 20 pacientes de
+#     treino e escolhe a época pelo macro-F1 AAMI nos 4 pacientes de validação.
+#   Fase 2 (train_custom.py): retreina a configuração escolhida, do zero, com
+#     os 24 pacientes (treino + validação) pelo nº de épocas escolhido.
+# As funções de perda são as do treino original (F-beta + focal + BCE, com
+# pesos de classe derivados de falsos negativos observados num piloto).
+# =============================================================================
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.analysis.aami import macro_f1_aami
+from src.models.kan_config import build_kan
+
+BETA             = 2.0
+LABEL_SMOOTH     = 0.1
+W_FBETA          = 0.34
+W_FOCAL          = 0.33
+W_BCE            = 0.33
+GRID_UPDATE_FREQ = 50
+LR_PATIENCE      = 30
+LR_FACTOR        = 0.5
+LR_MIN           = 1e-5
+
+FN_OBSERVADOS = {
+    0: 26, 1:21, 2:13, 3:11, 4:4, 5:12, 6:8, 7:14
+}
+
+GAMMA_POR_CLASSE = [3.0,2.5,2.0,2.0,1.0,2.0,1.5,2.5]
+
+def weights_from_fn(fn_dict, num_classes):
+    w = np.ones(num_classes, dtype=np.float32)
+    for cls_idx, fn in fn_dict.items():
+        w[cls_idx] = 1.0 + fn / 100.0
+    w = w / w.mean()
+    return torch.tensor(w, dtype=torch.float32)
+
+
+
+class FBetaLoss(nn.Module):
+    def __init__(self, num_classes, beta=2.0, smoothing=0.1, weight=None):
+        super().__init__()
+        self.num_classes = num_classes
+        self.beta2       = beta ** 2
+        self.smoothing   = smoothing
+        self.register_buffer('weight', weight)
+
+    def forward(self, logits, targets):
+        B, C = logits.shape
+        prob = F.softmax(logits, dim=1)
+        y = torch.zeros_like(prob)
+        y.scatter_(1, targets.unsqueeze(1), 1.0)
+        y = y * (1.0 - self.smoothing) + self.smoothing / C
+        tp = (prob * y).sum(dim=0)
+        fp = (prob * (1.0 - y)).sum(dim=0)
+        fn = ((1.0 - prob) * y).sum(dim=0)
+        num   = (1.0 + self.beta2) * tp
+        denom = (1.0 + self.beta2) * tp + self.beta2 * fn + fp + 1e-8
+        f_beta = num / denom
+        if self.weight is not None:
+            f_beta = f_beta * self.weight
+        return 1.0 - f_beta.mean()
+
+
+class FocalLossPerClass(nn.Module):
+    def __init__(self, num_classes, gamma_per_class, smoothing=0.1, weight=None):
+        super().__init__()
+        self.num_classes = num_classes
+        self.smoothing   = smoothing
+        self.register_buffer('gamma',  torch.tensor(gamma_per_class, dtype=torch.float32))
+        self.register_buffer('weight', weight)
+
+    def forward(self, logits, targets):
+        B, C = logits.shape
+        y_smooth = torch.full((B, C), self.smoothing / C, device=logits.device)
+        y_smooth.scatter_(1, targets.unsqueeze(1), 1.0 - self.smoothing + self.smoothing / C)
+        log_prob = F.log_softmax(logits, dim=1)
+        prob     = torch.exp(log_prob)
+        p_t = prob.gather(1, targets.unsqueeze(1)).squeeze(1)
+        gamma_t = self.gamma[targets]
+        focal_factor = (1.0 - p_t) ** gamma_t
+        ce           = -(y_smooth * log_prob).sum(dim=1)
+        loss         = focal_factor * ce
+        if self.weight is not None:
+            loss = loss * self.weight[targets]
+        return loss.mean()
+
+
+class BCEMulticlassLoss(nn.Module):
+    def __init__(self, num_classes, smoothing=0.1, weight=None):
+        super().__init__()
+        self.num_classes = num_classes
+        self.smoothing   = smoothing
+        self.register_buffer('weight', weight)
+
+    def forward(self, logits, targets):
+        B, C = logits.shape
+        y_onehot = torch.zeros(B, C, device=logits.device)
+        y_onehot.scatter_(1, targets.unsqueeze(1), 1.0)
+        y_smooth = y_onehot * (1.0 - self.smoothing) + self.smoothing / C
+        bce_per_sample_class = F.binary_cross_entropy_with_logits(
+            logits,
+            y_smooth,
+            reduction='none',
+        )
+        if self.weight is not None:
+            bce_per_sample_class = bce_per_sample_class * self.weight.unsqueeze(0)
+        return bce_per_sample_class.mean()
+
+
+def spline_l1_loss(model):
+    l1 = torch.tensor(0.0)
+    for layer in model.act_fun:
+        l1 = l1 + layer.coef.abs().mean()
+    return l1
+
+def spline_l2_loss(model):
+    l2 = torch.tensor(0.0)
+    for layer in model.act_fun:
+        l2 = l2 + (layer.coef ** 2).mean()
+    return l2
+
+def entropy_reg_loss(logits):
+    prob     = F.softmax(logits, dim=1)
+    log_prob = F.log_softmax(logits, dim=1)
+    return -(prob * log_prob).sum(dim=1).mean()
+
+
+def construir_perda(cfg, num_classes):
+    w = weights_from_fn(FN_OBSERVADOS, num_classes) if cfg.get("pesos_fn", True) else None
+    fbeta = FBetaLoss(num_classes, beta=BETA, smoothing=LABEL_SMOOTH, weight=w)
+    focal = FocalLossPerClass(num_classes, gamma_per_class=GAMMA_POR_CLASSE,
+                              smoothing=LABEL_SMOOTH, weight=w)
+    bce   = BCEMulticlassLoss(num_classes, smoothing=LABEL_SMOOTH, weight=w)
+
+    def total_loss(logits, targets, model):
+        l_main = (W_FBETA * fbeta(logits, targets) + W_FOCAL * focal(logits, targets)
+                  + W_BCE * bce(logits, targets))
+        l_reg  = (spline_l1_loss(model) * cfg["lambda_l1"] + spline_l2_loss(model) * cfg["lambda_l2"]
+                  + entropy_reg_loss(logits) * cfg["lambda_ent"])
+        return l_main + l_reg
+    return total_loss
+
+
+def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
+                seed=0, imprimir_cada=10, prefixo=""):
+    """Treina um KAN. Com X_val: guarda o estado da época de maior macro-F1
+    AAMI na validação. Sem X_val: devolve o estado da última época.
+
+    Retorna dict com model (no estado escolhido), best_epoch, best_f1, history.
+    """
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    nomes = np.array(class_names).astype(str)
+    num_classes = len(class_names)
+
+    model = build_kan(X_tr.shape[1], num_classes, cfg)
+    perda = construir_perda(cfg, num_classes)
+    opt   = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+    usa_val = X_val is not None
+    sched = (torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", patience=LR_PATIENCE,
+                                                        factor=LR_FACTOR, min_lr=LR_MIN)
+             if usa_val else None)
+    loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(X_tr, y_tr),
+                                         batch_size=cfg["batch_size"], shuffle=True,
+                                         generator=torch.Generator().manual_seed(seed))
+    y_val_nomes = nomes[y_val.numpy()] if usa_val else None
+
+    hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
+            "val_se_S": [], "val_se_V": []}
+    best = {"f1": -1.0, "epoch": epocas, "state": None}
+
+    for ep in range(1, epocas + 1):
+        if ep % GRID_UPDATE_FREQ == 0:
+            model.train()
+            with torch.no_grad():
+                model.update_grid(X_tr)
+        model.train()
+        soma, nb = 0.0, 0
+        for xb, yb in loader:
+            opt.zero_grad()
+            loss = perda(model(xb), yb, model)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            opt.step()
+            soma += loss.item(); nb += 1
+
+        model.eval()
+        with torch.no_grad():
+            tr_acc = (torch.argmax(model(X_tr), 1) == y_tr).float().mean().item()
+            if usa_val:
+                pv = torch.argmax(model(X_val), 1)
+                v_acc = (pv == y_val).float().mean().item()
+                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()])
+        hist["epoch"].append(ep); hist["train_loss"].append(soma / nb); hist["train_acc"].append(tr_acc)
+        if usa_val:
+            hist["val_acc"].append(v_acc); hist["val_f1_aami"].append(v_f1)
+            hist["val_se_S"].append(v_aami.get("S", {}).get("Se", float("nan")))
+            hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
+            sched.step(v_f1)
+            if v_f1 > best["f1"]:
+                best = {"f1": v_f1, "epoch": ep,
+                        "state": {k: v.clone() for k, v in model.state_dict().items()}}
+        if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):
+            linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
+            if usa_val:
+                linha += (f" | acc val {v_acc * 100:6.2f}% | F1-AAMI val {v_f1:5.1f}%"
+                          f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%")
+                linha += " ◄" if ep == best["epoch"] else ""
+            print(linha, flush=True)
+
+    if usa_val and best["state"] is not None:
+        model.load_state_dict(best["state"])
+    return {"model": model, "best_epoch": best["epoch"] if usa_val else epocas,
+            "best_f1": best["f1"] if usa_val else None, "history": hist}

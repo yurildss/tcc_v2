@@ -81,37 +81,62 @@ print("=" * 60)
 print("Carregando datasets...")
 print("=" * 60)
 
-print("Train:")
+print("Train (fase 1 — 20 pacientes):")
 X_train, y_train, r_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
+print("Train final (fase 2 — 24 pacientes):")
+X_full,  y_full,  r_full  = build_dataset(os.path.join(DATASET_ROOT, "train_full"))
 print("Val:")
 X_val,   y_val,   r_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
 print("Test:")
 X_test,  y_test,  r_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
 
-print(f"\nTreino    : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
-print(f"Validacao : {X_val.shape[0]:>6} amostras | {X_val.shape[1]} features")
-print(f"Teste     : {X_test.shape[0]:>6} amostras | {X_test.shape[1]} features")
+print(f"\nTreino fase 1 : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
+print(f"Treino final  : {X_full.shape[0]:>6} amostras")
+print(f"Validacao     : {X_val.shape[0]:>6} amostras")
+print(f"Teste         : {X_test.shape[0]:>6} amostras")
 
 assert X_train.shape[1] == N_FEATURES, (
     f"Esperado {N_FEATURES} features, obtido {X_train.shape[1]}."
 )
 
-encoder      = LabelEncoder()
-y_train_enc  = encoder.fit_transform(y_train)
-y_val_enc    = encoder.transform(y_val)
-y_test_enc   = encoder.transform(y_test)
-num_classes  = len(encoder.classes_)
+encoder      = LabelEncoder().fit(sorted(set(y_full) | set(y_test)))
 class_names  = list(encoder.classes_)
+num_classes  = len(class_names)
+enc = encoder.transform
 
-scaler         = StandardScaler()
-X_train_scaled = scaler.fit_transform(X_train)
+npy_dir = DATASET_ROOT
+os.makedirs(npy_dir, exist_ok=True)
+salvar = lambda nome, arr: np.save(os.path.join(npy_dir, f"{nome}.npy"), arr)
+
+# ---- FASE 1 (escolha da configuração): StandardScaler ajustado só nos 20
+#      pacientes de treino; a validação é escalonada com ele.
+scaler_sel = StandardScaler().fit(X_train)
+salvar("X_train_sel", scaler_sel.transform(X_train)); salvar("y_train_sel", enc(y_train))
+salvar("X_val_sel",   scaler_sel.transform(X_val));   salvar("y_val_sel",   enc(y_val))
+
+# ---- FINAL (treino com 24 pacientes, benchmark, teste e ESP32): scaler
+#      ajustado nos 24 pacientes. É este scaler.pkl que vai para o firmware.
+scaler = StandardScaler().fit(X_full)
+X_train_scaled = scaler.transform(X_full)
 X_val_scaled   = scaler.transform(X_val)
 X_test_scaled  = scaler.transform(X_test)
+y_train_enc, y_val_enc, y_test_enc = enc(y_full), enc(y_val), enc(y_test)
 
 os.makedirs("firmware/generated_headers", exist_ok=True)
 joblib.dump(scaler,  "firmware/generated_headers/scaler.pkl")
 joblib.dump(encoder, "firmware/generated_headers/encoder.pkl")
-print("Scaler e encoder salvos em firmware/generated_headers/")
+print("Scaler (24 pacientes) e encoder salvos em firmware/generated_headers/")
+
+salvar("X_train", X_train_scaled); salvar("y_train", y_train_enc)
+salvar("X_val",   X_val_scaled);   salvar("y_val",   y_val_enc)
+salvar("X_test",  X_test_scaled);  salvar("y_test",  y_test_enc)
+# Paciente de origem de cada linha (para diagnósticos por paciente)
+salvar("r_train", r_full); salvar("r_val", r_val); salvar("r_test", r_test)
+salvar("r_train_sel", r_train)
+
+print(f"\nArrays .npy salvos em {npy_dir}/")
+print(f"  fase 1 : X_train_sel {X_train.shape} | X_val_sel {X_val.shape}")
+print(f"  final  : X_train {X_train_scaled.shape} | X_val {X_val_scaled.shape} | X_test {X_test_scaled.shape}")
 
 X_train_t = torch.tensor(X_train_scaled, dtype=torch.float32)
 X_val_t   = torch.tensor(X_val_scaled,   dtype=torch.float32)
@@ -119,43 +144,10 @@ X_test_t  = torch.tensor(X_test_scaled,  dtype=torch.float32)
 y_train_t = torch.tensor(y_train_enc,    dtype=torch.long)
 y_val_t   = torch.tensor(y_val_enc,      dtype=torch.long)
 y_test_t  = torch.tensor(y_test_enc,     dtype=torch.long)
-
-
-# KAN
 n_features = X_train_t.shape[1]
-
 model = build_kan(n_features, num_classes)
-
-print(f"\nArquitetura KAN: {n_features} -> 32 -> 16 -> {num_classes}")
-
-dataset = {
-    'train_input': X_train_t,
-    'train_label': y_train_t,
-    'test_input':  X_val_t,
-    'test_label':  y_val_t,
-}
-
-# Salva arrays .npy para o benchmark.py consumir
-import numpy as np
-
-npy_dir = DATASET_ROOT
-os.makedirs(npy_dir, exist_ok=True)
-
-np.save(os.path.join(npy_dir, "X_train.npy"), X_train_scaled)
-np.save(os.path.join(npy_dir, "y_train.npy"), y_train_enc)
-np.save(os.path.join(npy_dir, "X_val.npy"),   X_val_scaled)
-np.save(os.path.join(npy_dir, "y_val.npy"),   y_val_enc)
-np.save(os.path.join(npy_dir, "X_test.npy"),  X_test_scaled)
-np.save(os.path.join(npy_dir, "y_test.npy"),  y_test_enc)
-# Paciente de origem de cada linha (para diagnósticos por paciente)
-np.save(os.path.join(npy_dir, "r_train.npy"), r_train)
-np.save(os.path.join(npy_dir, "r_val.npy"),   r_val)
-np.save(os.path.join(npy_dir, "r_test.npy"),  r_test)
-
-print(f"\nArrays .npy salvos em {npy_dir}/")
-print(f"  X_train : {X_train_scaled.shape}")
-print(f"  X_val   : {X_val_scaled.shape}")
-print(f"  X_test  : {X_test_scaled.shape}")
+dataset = {'train_input': X_train_t, 'train_label': y_train_t,
+           'test_input': X_val_t, 'test_label': y_val_t}
 
 print("\nModelo criado. Execute src/models/train_custom.py para treinar.")
 print("Variaveis disponiveis no escopo:")

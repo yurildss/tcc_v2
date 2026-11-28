@@ -20,7 +20,11 @@ python3 scripts/wrap_split.py
 tempo "split"
 
 echo "4/7 - Augment (somente treino)"
+echo "  treino da fase 1 (20 pacientes)"
 python3 scripts/wrap_augment.py
+echo "  treino final da fase 2 (24 pacientes = treino + validação)"
+AUG_INPUT=data/processed/train_full_orig AUG_OUTPUT=data/processed/split/train_full \
+    python3 scripts/wrap_augment.py
 tempo "augment"
 
 echo "5/7 - Extract + build pipeline"
@@ -32,9 +36,14 @@ python3 -m src.analysis.diag_qrs
 python3 -m src.analysis.plot_qrs
 tempo "diagnóstico"
 
-echo "6/7 - Train (KAN)"
+echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
+rm -f firmware/generated_headers/kan_config.json
+python3 -m src.models.selecao_kan
+tempo "fase 1 (seleção)"
+
+echo "6b/7 - FASE 2: treino final do KAN com os 24 pacientes"
 python3 scripts/wrap_train.py
-tempo "treino KAN"
+tempo "fase 2 (treino final)"
 
 echo "=================================================="
 echo "6.5/7 - Treinar e Avaliar Benchmark (CNN1D, LSTM, RF, XGBoost)"
