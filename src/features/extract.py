@@ -259,48 +259,75 @@ def linha_de_base(sig, p_prev, p_central, p_next, fs=FS):
     return (b_pre + b_post) / 2.0
 
 
-QRS_BUSCA_S   = 0.150   # busca ±150 ms em torno da anotação
-QRS_PICO_S    = 0.050   # pico principal: maior desvio a até ±50 ms da anotação
-QRS_LIMIAR    = 0.15    # fim do QRS: desvio < 15% do desvio do pico...
-QRS_SUSTENT_S = 0.008   # ...por pelo menos 8 ms seguidos (ignora entalhes)
+QRS_BUSCA_S    = 0.150   # busca ±150 ms em torno da anotação
+QRS_PICO_S     = 0.050   # pico principal: maior deflexão a até ±50 ms da anotação
+QRS_INCL_REF_S = 0.080   # inclinação de referência: máxima a até ±80 ms da anotação
+QRS_LIMIAR     = 0.20    # fim do QRS: inclinação < 20% da referência...
+QRS_SUSTENT_S  = 0.020   # ...por pelo menos 20 ms seguidos
+QRS_MEDIANA    = 5       # filtro de mediana (amostras) contra a espícula do marcapasso
+QRS_SUAVE      = 5       # média móvel (amostras) antes da derivada
 
 
-def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS):
-    """Início, fim e pico do QRS (índices em sig), sem depender da polaridade.
+def _mediana_movel(x, k):
+    pad = k // 2
+    xp = np.pad(x, pad, mode="edge")
+    return np.median(np.lib.stride_tricks.sliding_window_view(xp, k), axis=1)
 
-    Usa o desvio d = |sig - baseline|. O pico é o maior desvio perto da
-    anotação; a partir dele caminha para os dois lados até d ficar abaixo de
-    15% do pico por 8 ms seguidos. A busca não invade os batimentos vizinhos.
+
+def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS, retornar_inclinacao=False):
+    """Início, fim e pico do QRS (índices em sig), pela INCLINAÇÃO do sinal.
+
+    O QRS é o trecho de variação rápida. Pela inclinação (e não pela distância
+    até a linha de base) o método:
+      - não para no cruzamento rápido da linha de base entre as ondas R e S;
+      - não se estende pelo segmento ST deslocado (que é plano);
+      - não depende da polaridade.
+    Passos: mediana de 5 amostras (atenua a espícula do marcapasso), média
+    móvel, derivada |dx/dt|. A partir do pico principal, caminha para os dois
+    lados; depois de passar pelo flanco íngreme, o QRS termina quando a
+    inclinação fica abaixo de 20% da máxima por 20 ms seguidos.
+    (20% / 20 ms: menor erro médio em batimentos sintéticos de largura conhecida
+    — normal, ST deslocado, LBBB, RBBB rsR' e marcapasso.)
     """
     n = len(sig)
     margem = int(0.05 * fs)
     busca  = int(QRS_BUSCA_S * fs)
     lo = max(0,     p_prev + margem, p_central - busca)
     hi = min(n - 1, p_next - margem, p_central + busca)
-    if hi - lo < 4:                       # batimentos muito colados
-        lo, hi = max(0, p_central - 2), min(n - 1, p_central + 2)
+    if hi - lo < 8:                       # batimentos muito colados
+        lo, hi = max(0, p_central - 4), min(n - 1, p_central + 4)
 
-    d = np.abs(np.asarray(sig[lo:hi + 1], dtype=np.float64) - baseline)
-    c = p_central - lo
-    w = int(QRS_PICO_S * fs)
-    k0, k1 = max(0, c - w), min(len(d) - 1, c + w)
-    pk = k0 + int(np.argmax(d[k0:k1 + 1]))
-    limiar = QRS_LIMIAR * d[pk]
+    x  = _mediana_movel(np.asarray(sig[lo:hi + 1], dtype=np.float64), QRS_MEDIANA)
+    xs = np.convolve(np.pad(x, QRS_SUAVE // 2, mode="edge"),
+                     np.ones(QRS_SUAVE) / QRS_SUAVE, mode="valid")
+    incl = np.abs(np.gradient(xs)) * fs   # mV/s
+
+    c  = p_central - lo
+    w  = int(QRS_PICO_S * fs)
+    k0, k1 = max(0, c - w), min(len(x) - 1, c + w)
+    pk = k0 + int(np.argmax(np.abs(x[k0:k1 + 1] - baseline)))
+
+    r  = int(QRS_INCL_REF_S * fs)
+    j0, j1 = max(0, c - r), min(len(x) - 1, c + r)
+    limiar  = QRS_LIMIAR * float(np.max(incl[j0:j1 + 1]))
     sustent = max(2, int(round(QRS_SUSTENT_S * fs)))
 
     def andar(passo):
-        ultimo_acima, abaixo, i = pk, 0, pk
-        while 0 <= i + passo < len(d):
+        ultimo_ingreme, abaixo, i, passou_flanco = pk, 0, pk, False
+        while 0 <= i + passo < len(incl):
             i += passo
-            if d[i] >= limiar:
-                ultimo_acima, abaixo = i, 0
-            else:
+            if incl[i] >= limiar:
+                ultimo_ingreme, abaixo, passou_flanco = i, 0, True
+            elif passou_flanco:
                 abaixo += 1
                 if abaixo >= sustent:
                     break
-        return ultimo_acima
+        return ultimo_ingreme
 
-    return lo + andar(-1), lo + andar(+1), lo + pk
+    ini, fim = lo + andar(-1), lo + andar(+1)
+    if retornar_inclinacao:
+        return ini, fim, lo + pk, (lo, incl, limiar)
+    return ini, fim, lo + pk
 
 
 def extract_from_file(args):
