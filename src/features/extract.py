@@ -124,10 +124,7 @@ def extract_features(signal_data, fs=FS):
     margin = int(0.05 * fs)
     seg_iso_pre  = sig[p_prev  + margin : p_central - margin]
     seg_iso_post = sig[p_central + margin : p_next   - margin]
-
-    baseline_pre  = float(np.median(seg_iso_pre))  if len(seg_iso_pre)  > 5 else 0.0
-    baseline_post = float(np.median(seg_iso_post)) if len(seg_iso_post) > 5 else 0.0
-    baseline      = (baseline_pre + baseline_post) / 2.0
+    baseline     = linha_de_base(sig, p_prev, p_central, p_next, fs)
 
     amp_central_rel = amp_central - baseline
     amp_prev_rel    = amp_prev    - baseline
@@ -250,6 +247,16 @@ def extract_features(signal_data, fs=FS):
     if nao_finitas:
         raise ValueError(f"Features não finitas nos índices {nao_finitas}")
     return features
+
+
+def linha_de_base(sig, p_prev, p_central, p_next, fs=FS):
+    """Média das medianas dos trechos entre os picos (afastados 50 ms deles)."""
+    margin = int(0.05 * fs)
+    pre  = sig[p_prev    + margin : p_central - margin]
+    post = sig[p_central + margin : p_next    - margin]
+    b_pre  = float(np.median(pre))  if len(pre)  > 5 else 0.0
+    b_post = float(np.median(post)) if len(post) > 5 else 0.0
+    return (b_pre + b_post) / 2.0
 
 
 QRS_BUSCA_S   = 0.150   # busca ±150 ms em torno da anotação
