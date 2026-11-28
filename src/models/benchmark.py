@@ -10,7 +10,8 @@ import time
 import yaml
 import warnings
 import numpy as np
-from src.analysis.aami import avaliar_aami, relatorio_aami
+from src.analysis.aami import (avaliar_aami, relatorio_aami,
+                               analise_por_paciente, relatorio_por_paciente)
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -200,6 +201,8 @@ def main():
 
     results = {}
     results_aami = {}
+    results_pac = {}
+    linhas_pac_csv = []
 
     def registrar_modelo(nome, y_true, y_pred, t_inf_total, file_path):
         acc = accuracy_score(y_true, y_pred) * 100
@@ -231,6 +234,18 @@ def main():
         nomes = np.array(class_names)
         res_aami = avaliar_aami(nomes[np.asarray(y_true)], nomes[np.asarray(y_pred)], r_test)
         results_aami[nome] = res_aami
+
+        # Por paciente: separa o paciente dominante de cada classe (ex.: 232 em S)
+        if r_test is not None:
+            linhas_pac, resumo_pac, alarmes_pac = analise_por_paciente(
+                nomes[np.asarray(y_true)], nomes[np.asarray(y_pred)], r_test)
+            results_pac[nome] = resumo_pac
+            for ln in linhas_pac:
+                linhas_pac_csv.append({'modelo': nome, **ln})
+            rel_pac = relatorio_por_paciente(nome, linhas_pac, resumo_pac, alarmes_pac)
+            with open(os.path.join(OUTPUT_DIR, f"{nome}_aami_por_paciente.txt"), "w") as f:
+                f.write(rel_pac)
+            print("\n" + rel_pac)
         rel_aami = relatorio_aami(nome, res_aami)
         with open(os.path.join(OUTPUT_DIR, f"{nome}_aami_report.txt"), "w") as f:
             f.write(rel_aami)
@@ -408,6 +423,27 @@ def main():
             linhas_csv.append(linha)
     if linhas_csv:
         pd.DataFrame(linhas_csv).round(2).to_csv(os.path.join(OUTPUT_DIR, "comparacao_aami.csv"), index=False)
+
+    # Tabela por paciente: Se de cada classe no paciente dominante vs. nos demais
+    if results_pac:
+        print(f"\n{'=' * 78}\nCOMPARAÇÃO NO TESTE — AAMI POR PACIENTE (sem marcapasso)\n{'=' * 78}")
+        linhas_res = []
+        for c in ('S', 'V', 'F'):
+            exemplo = next((r[c] for r in results_pac.values() if c in r), None)
+            if exemplo is None:
+                continue
+            print(f"\nClasse {c}: paciente dominante {exemplo['dominante']} com "
+                  f"{exemplo['n_dominante']} de {exemplo['n_total']} batimentos "
+                  f"({exemplo['pct_dominante']:.0f}%)")
+            print(f"  {'Modelo':<13}{'Se total':>10}{'Se ' + exemplo['dominante']:>10}"
+                  f"{'Se demais':>11}{'+P demais':>11}")
+            for nome, res in results_pac.items():
+                r = res[c]
+                print(f"  {nome:<13}{r['Se_total']:>10.1f}{r['Se_dominante']:>10.1f}"
+                      f"{r['Se_outros']:>11.1f}{r['+P_outros']:>11.1f}")
+                linhas_res.append({'modelo': nome, 'classe': c, **r})
+        pd.DataFrame(linhas_res).round(2).to_csv(os.path.join(OUTPUT_DIR, "aami_dominante_vs_demais.csv"), index=False)
+        pd.DataFrame(linhas_pac_csv).round(2).to_csv(os.path.join(OUTPUT_DIR, "aami_por_paciente.csv"), index=False)
 
     print(f"\n✅ Benchmark concluído com sucesso! Resultados salvos na pasta '{OUTPUT_DIR}/'.")
 
