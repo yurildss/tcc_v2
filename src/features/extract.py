@@ -46,6 +46,7 @@ import re
 STATS_FILE = os.environ.get("RECORD_STATS_FILE", "data/processed/record_stats.json")
 _REC_PAT   = re.compile(r"_(\d{3})_labeled\.csv$|_src(\d{3})\.csv$")
 _stats_cache = None
+N_FEATURES = 49
 _AMP_MIN = 1e-3   # mV — proteção contra divisão por zero
 
 
@@ -69,6 +70,9 @@ def load_signal_with_structure(file_path):
     signal  = df['channel_0'].values.astype(np.float32)
     samples = df['sample #'].values.astype(np.int64)
     types   = df['type'].values
+    # RR local gravado pelo prepare.py (NaN se o arquivo for antigo ou se o
+    # batimento for o 1º do registro)
+    rr_local = float(df['rr_local'].iloc[0]) if 'rr_local' in df.columns else float('nan')
 
     peak_indices = np.where(types != 'NC')[0]
 
@@ -86,6 +90,7 @@ def load_signal_with_structure(file_path):
         'p_central': p_central,
         'p_next':    p_next,
         'record':    record_from_filename(file_path),
+        'rr_local':  rr_local,
     }
 
 
@@ -242,7 +247,17 @@ def extract_features(signal_data, fs=FS):
     features.append(float(skew(post_seg))    if len(post_seg) > 5 else 0.0)
     features.append(float(kurtosis(cen_seg)) if len(cen_seg)  > 5 else 0.0)
 
-    assert len(features) == 46, f"Esperado 46 features, obtido {len(features)}"
+    # [46-48] RR relativo ao ritmo LOCAL (mediana dos 10 RR anteriores), como nos
+    # trabalhos clássicos inter-paciente (de Chazal et al., 2004). Sem RR local
+    # disponível, usa o RR de referência do paciente.
+    rr_loc = signal_data.get('rr_local', float('nan'))
+    if not (np.isfinite(rr_loc) and rr_loc > 0):
+        rr_loc = RR_REF
+    features.append(rr_pre  / rr_loc)
+    features.append(rr_post / rr_loc)
+    features.append(rr_loc  / RR_REF)
+
+    assert len(features) == N_FEATURES, f"Esperado {N_FEATURES} features, obtido {len(features)}"
     nao_finitas = [i for i, v in enumerate(features) if not np.isfinite(v)]
     if nao_finitas:
         raise ValueError(f"Features não finitas nos índices {nao_finitas}")

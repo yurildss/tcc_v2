@@ -183,6 +183,9 @@ def estatisticas_registro(df_record):
 # FUNÇÃO PRINCIPAL DE CORTE
 # =============================================================================
 
+JANELA_RR_LOCAL = 10   # nº de intervalos RR anteriores usados no RR local
+
+
 def extrair_batimentos(df_record, record_name):
     """
     Extrai todos os batimentos de um único registro.
@@ -200,6 +203,15 @@ def extrair_batimentos(df_record, record_name):
 
     if len(anotados) < 3:
         return resultados   # impossível formar um corte completo
+
+    # RR local: mediana dos até JANELA_RR_LOCAL intervalos RR ANTERIORES ao
+    # RR_pre do batimento (só o passado, então dá para calcular em tempo real).
+    # O RR relativo ao paciente inteiro (rr_ref) falha quando o ritmo muda ao
+    # longo do registro; o batimento supraventricular é prematuro em relação
+    # ao ritmo dos últimos segundos, não necessariamente ao do registro todo.
+    # A mediana resiste a ectópicos isolados dentro da janela.
+    picos_rr = anotados['sample #'].to_numpy(dtype=np.int64)
+    rr_todos = np.diff(picos_rr).astype(np.float64)      # rr_todos[i-1] = RR_pre do pico i
 
     # Itera por todas as anotações (exceto a primeira e a última,
     # que não têm pico anterior/posterior no mesmo registro)
@@ -231,25 +243,34 @@ def extrair_batimentos(df_record, record_name):
         if n_central == 0:
             continue
 
+        # intervalos antes do RR_pre do pico i: rr_todos[i-1-JANELA : i-1]
+        anteriores = rr_todos[max(0, i - 1 - JANELA_RR_LOCAL): i - 1]
+        rr_local = float(np.median(anteriores)) if len(anteriores) else float('nan')
+
         resultados.append({
-            'classe':  tipo_central,
-            'segment': seg,
-            'record':  record_name,
+            'classe':   tipo_central,
+            'segment':  seg,
+            'record':   record_name,
+            'rr_local': rr_local,
         })
 
     return resultados
 
 
-def salvar_segmento(seg, fpath):
+def salvar_segmento(seg, fpath, rr_local):
     """Grava o segmento no mesmo formato do DataFrame.to_csv(index=False),
     mas ~10x mais rápido (o to_csv era o gargalo com ~109 mil arquivos).
-    tolist() devolve float/int do Python, cujo repr é o mesmo que o pandas usa."""
+    tolist() devolve float/int do Python, cujo repr é o mesmo que o pandas usa.
+    A coluna rr_local (constante, em amostras) leva o RR local do batimento
+    central até a extração de features: o segmento só tem 3 picos e não
+    permite calculá-lo lá. O augment copia o DataFrame inteiro e a preserva."""
     ch = seg['channel_0'].tolist()
     sm = seg['sample #'].tolist()
     tp = seg['type'].tolist()
+    rl = repr(float(rr_local))
     with open(fpath, 'w', newline='') as f:
-        f.write('channel_0,sample #,type\n')
-        f.write(''.join(f'{c!r},{s},{t}\n' for c, s, t in zip(ch, sm, tp)))
+        f.write('channel_0,sample #,type,rr_local\n')
+        f.write(''.join(f'{c!r},{s},{t},{rl}\n' for c, s, t in zip(ch, sm, tp)))
 
 
 # =============================================================================
@@ -294,7 +315,7 @@ for rec_idx, (record_name, df_record) in enumerate(df.groupby('record', sort=Tru
         fname    = f"{cls}_beat_{n_global}_{record_name}.csv"
         fpath    = os.path.join(OUTPUT_DIR, cls, fname)
 
-        salvar_segmento(bat['segment'], fpath)
+        salvar_segmento(bat['segment'], fpath, bat['rr_local'])
 
         contadores[cls]          += 1
         count_neste_record[cls]  += 1

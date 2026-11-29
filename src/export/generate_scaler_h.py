@@ -6,7 +6,7 @@
 # =============================================================================
 import os
 
-# Nomes das 46 features na ordem exata de src/features/extract.py
+# Nomes das 49 features na ordem exata de src/features/extract.py
 FEATURE_NAMES = [
     # Bloco 1 — RR Intervals [0-4]
     "RR_pre / RR mediano do paciente",
@@ -65,9 +65,13 @@ FEATURE_NAMES = [
     "Skewness segmento pre",
     "Skewness segmento pos",
     "Kurtosis QRS central",
+    # Bloco 12 — RR local (mediana dos 10 RR anteriores) [46-48]
+    "RR_pre / RR local",
+    "RR_post / RR local",
+    "RR local / RR mediano do paciente",
 ]
 
-assert len(FEATURE_NAMES) == 46
+assert len(FEATURE_NAMES) == 49
 
 
 def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/scaler.h"):

@@ -23,7 +23,7 @@ from src.features.extract import (
     FS,
 )
 
-N_FEATURES = 46
+N_FEATURES = 49
 
 
 N_PROCESSOS = os.cpu_count() or 1

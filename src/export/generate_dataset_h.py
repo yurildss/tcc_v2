@@ -45,7 +45,7 @@ def generate_dataset_h(X_scaled, y, class_names, per_class=50, seed=42,
     with open(output, "w", encoding="utf-8") as f:
         f.write(
             "// =====================================================================\n"
-            f"// dataset.h — {n_samples} amostras do TESTE inter-paciente (46 features)\n"
+            f"// dataset.h — {n_samples} amostras do TESTE inter-paciente ({n_features} features)\n"
             "// Gerado por : src/export/generate_dataset_h.py\n"
             f"// Origem     : {origem}\n"
             f"// Amostras   : {n_samples} (até {per_class} por classe, seed={seed})\n"
