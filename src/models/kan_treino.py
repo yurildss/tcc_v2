@@ -201,6 +201,14 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             model.train()
             with torch.no_grad():
                 model.update_grid(X_tr)
+                # O pykan monta a grade nova como fatia (view) de tensores do
+                # tamanho do treino: sem cópia, o state_dict salvo arrasta esses
+                # tensores inteiros (o .pt ia de 72 KB para ~188 MB). As
+                # ativações guardadas pelo get_act também não são necessárias.
+                for t in list(model.parameters()) + list(model.buffers()):
+                    t.data = t.data.clone()
+                model.cache_data = None
+                model.acts = []
         model.train()
         soma, nb = 0.0, 0
         for xb, yb in loader:
