@@ -22,6 +22,17 @@ W_FBETA          = 0.34
 W_FOCAL          = 0.33
 W_BCE            = 0.33
 GRID_UPDATE_FREQ = 50
+
+# Escolha da época na validação (fase 1). Com só 4 pacientes de validação a
+# curva oscila; o máximo bruto caía num pico isolado logo no início (época 3)
+# e gerava um modelo subtreinado. Agora:
+#   - a curva é suavizada por média móvel centrada de JANELA_SUAVE épocas;
+#   - só épocas >= EPOCA_MINIMA podem ser escolhidas;
+#   - classes com menos de MIN_BAT_VAL batimentos na validação ficam fora do
+#     macro-F1 (F tem só 16 nos pacientes de validação: ruído puro).
+JANELA_SUAVE = 5
+EPOCA_MINIMA = 10
+MIN_BAT_VAL  = 50
 LR_PATIENCE      = 30
 LR_FACTOR        = 0.5
 LR_MIN           = 1e-5
@@ -172,7 +183,7 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
 
     hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
             "val_se_S": [], "val_se_V": []}
-    best = {"f1": -1.0, "epoch": epocas, "state": None}
+    estados = []          # estado de cada época (fase 1), para restaurar a escolhida
 
     for ep in range(1, epocas + 1):
         if ep % GRID_UPDATE_FREQ == 0:
@@ -195,25 +206,42 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             if usa_val:
                 pv = torch.argmax(model(X_val), 1)
                 v_acc = (pv == y_val).float().mean().item()
-                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()])
+                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()],
+                                             min_batimentos=MIN_BAT_VAL)
         hist["epoch"].append(ep); hist["train_loss"].append(soma / nb); hist["train_acc"].append(tr_acc)
         if usa_val:
             hist["val_acc"].append(v_acc); hist["val_f1_aami"].append(v_f1)
             hist["val_se_S"].append(v_aami.get("S", {}).get("Se", float("nan")))
             hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
             sched.step(v_f1)
-            if v_f1 > best["f1"]:
-                best = {"f1": v_f1, "epoch": ep,
-                        "state": {k: v.clone() for k, v in model.state_dict().items()}}
+            estados.append({k: v.detach().clone() for k, v in model.state_dict().items()})
         if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):
             linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
             if usa_val:
                 linha += (f" | acc val {v_acc * 100:6.2f}% | F1-AAMI val {v_f1:5.1f}%"
                           f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%")
-                linha += " ◄" if ep == best["epoch"] else ""
             print(linha, flush=True)
 
-    if usa_val and best["state"] is not None:
-        model.load_state_dict(best["state"])
-    return {"model": model, "best_epoch": best["epoch"] if usa_val else epocas,
-            "best_f1": best["f1"] if usa_val else None, "history": hist}
+    if not usa_val:
+        return {"model": model, "best_epoch": epocas, "best_f1": None, "history": hist}
+
+    suave = curva_suavizada(hist["val_f1_aami"], JANELA_SUAVE)
+    hist["val_f1_suave"] = suave
+    candidatas = [i for i in range(len(suave)) if i + 1 >= min(EPOCA_MINIMA, epocas)]
+    i_best = max(candidatas, key=lambda i: suave[i])
+    model.load_state_dict(estados[i_best])
+    print(f"{prefixo}época escolhida: {i_best + 1} | macro-F1 AAMI suavizado {suave[i_best]:.1f}% "
+          f"(bruto nessa época {hist['val_f1_aami'][i_best]:.1f}%; máximo bruto "
+          f"{max(hist['val_f1_aami']):.1f}% na época {int(np.argmax(hist['val_f1_aami'])) + 1})")
+    return {"model": model, "best_epoch": i_best + 1, "best_f1": suave[i_best], "history": hist}
+
+
+def curva_suavizada(valores, janela):
+    """Média móvel centrada; nas bordas usa só os vizinhos disponíveis."""
+    v = np.asarray(valores, dtype=float)
+    meia = janela // 2
+    return [float(np.mean(v[max(0, i - meia): i + meia + 1])) for i in range(len(v))]
+
+
+def n_parametros(model):
+    return int(sum(p.numel() for p in model.parameters() if p.requires_grad))

@@ -1,0 +1,162 @@
+diff --git a/src/models/kan_treino.py b/src/models/kan_treino.py
+index e023f8871..27566ca94 100644
+--- a/src/models/kan_treino.py
++++ b/src/models/kan_treino.py
+@@ -22,6 +22,17 @@ W_FBETA          = 0.34
+ W_FOCAL          = 0.33
+ W_BCE            = 0.33
+ GRID_UPDATE_FREQ = 50
++
++# Escolha da época na validação (fase 1). Com só 4 pacientes de validação a
++# curva oscila; o máximo bruto caía num pico isolado logo no início (época 3)
++# e gerava um modelo subtreinado. Agora:
++#   - a curva é suavizada por média móvel centrada de JANELA_SUAVE épocas;
++#   - só épocas >= EPOCA_MINIMA podem ser escolhidas;
++#   - classes com menos de MIN_BAT_VAL batimentos na validação ficam fora do
++#     macro-F1 (F tem só 16 nos pacientes de validação: ruído puro).
++JANELA_SUAVE = 5
++EPOCA_MINIMA = 10
++MIN_BAT_VAL  = 50
+ LR_PATIENCE      = 30
+ LR_FACTOR        = 0.5
+ LR_MIN           = 1e-5
+@@ -172,7 +183,7 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
+ 
+     hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
+             "val_se_S": [], "val_se_V": []}
+-    best = {"f1": -1.0, "epoch": epocas, "state": None}
++    estados = []          # estado de cada época (fase 1), para restaurar a escolhida
+ 
+     for ep in range(1, epocas + 1):
+         if ep % GRID_UPDATE_FREQ == 0:
+@@ -195,25 +206,42 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
+             if usa_val:
+                 pv = torch.argmax(model(X_val), 1)
+                 v_acc = (pv == y_val).float().mean().item()
+-                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()])
++                v_f1, v_aami = macro_f1_aami(y_val_nomes, nomes[pv.numpy()],
++                                             min_batimentos=MIN_BAT_VAL)
+         hist["epoch"].append(ep); hist["train_loss"].append(soma / nb); hist["train_acc"].append(tr_acc)
+         if usa_val:
+             hist["val_acc"].append(v_acc); hist["val_f1_aami"].append(v_f1)
+             hist["val_se_S"].append(v_aami.get("S", {}).get("Se", float("nan")))
+             hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
+             sched.step(v_f1)
+-            if v_f1 > best["f1"]:
+-                best = {"f1": v_f1, "epoch": ep,
+-                        "state": {k: v.clone() for k, v in model.state_dict().items()}}
++            estados.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+         if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):
+             linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
+             if usa_val:
+                 linha += (f" | acc val {v_acc * 100:6.2f}% | F1-AAMI val {v_f1:5.1f}%"
+                           f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%")
+-                linha += " ◄" if ep == best["epoch"] else ""
+             print(linha, flush=True)
+ 
+-    if usa_val and best["state"] is not None:
+-        model.load_state_dict(best["state"])
+-    return {"model": model, "best_epoch": best["epoch"] if usa_val else epocas,
+-            "best_f1": best["f1"] if usa_val else None, "history": hist}
++    if not usa_val:
++        return {"model": model, "best_epoch": epocas, "best_f1": None, "history": hist}
++
++    suave = curva_suavizada(hist["val_f1_aami"], JANELA_SUAVE)
++    hist["val_f1_suave"] = suave
++    candidatas = [i for i in range(len(suave)) if i + 1 >= min(EPOCA_MINIMA, epocas)]
++    i_best = max(candidatas, key=lambda i: suave[i])
++    model.load_state_dict(estados[i_best])
++    print(f"{prefixo}época escolhida: {i_best + 1} | macro-F1 AAMI suavizado {suave[i_best]:.1f}% "
++          f"(bruto nessa época {hist['val_f1_aami'][i_best]:.1f}%; máximo bruto "
++          f"{max(hist['val_f1_aami']):.1f}% na época {int(np.argmax(hist['val_f1_aami'])) + 1})")
++    return {"model": model, "best_epoch": i_best + 1, "best_f1": suave[i_best], "history": hist}
++
++
++def curva_suavizada(valores, janela):
++    """Média móvel centrada; nas bordas usa só os vizinhos disponíveis."""
++    v = np.asarray(valores, dtype=float)
++    meia = janela // 2
++    return [float(np.mean(v[max(0, i - meia): i + meia + 1])) for i in range(len(v))]
++
++
++def n_parametros(model):
++    return int(sum(p.numel() for p in model.parameters() if p.requires_grad))
+diff --git a/src/models/selecao_kan.py b/src/models/selecao_kan.py
+index 1bd923bf2..4b5fcd8f1 100644
+--- a/src/models/selecao_kan.py
++++ b/src/models/selecao_kan.py
+@@ -20,11 +20,16 @@ import pandas as pd
+ import torch
+ 
+ from src.models.kan_config import CONFIG_PADRAO, salvar_config
+-from src.models.kan_treino import treinar_kan
++from src.models.kan_config import build_kan
++from src.models.kan_treino import treinar_kan, n_parametros
+ 
+ SPLIT_DIR   = "data/processed/split"
+ SAIDA       = "benchmark_resultados"
+ EPOCAS_SEL  = int(os.environ.get("SELECAO_EPOCAS", 40))   # a validação estabiliza por volta da época 20
++# Com 4 pacientes de validação, diferenças de ~2 pontos são ruído. Entre as
++# configurações a até TOLERANCIA pontos da melhor, fica a de menos parâmetros
++# (mais simples e menor no ESP32).
++TOLERANCIA  = 2.0
+ 
+ CANDIDATAS = [
+     {"nome": "base"},
+@@ -59,34 +64,44 @@ def main():
+         r = treinar_kan(X_tr, y_tr, cfg, class_names, EPOCAS_SEL, X_val, y_val, prefixo="   ")
+         h = r["history"]
+         k = r["best_epoch"] - 1
+-        linhas.append({"config": cfg["nome"], "melhor_epoca": r["best_epoch"],
++        linhas.append({"config": cfg["nome"], "parametros": n_parametros(build_kan(X_tr.shape[1], len(class_names), cfg)),
++                       "melhor_epoca": r["best_epoch"],
+                        "macro_f1_aami_val": r["best_f1"], "se_S_val": h["val_se_S"][k],
+                        "se_V_val": h["val_se_V"][k], "acc_val": 100 * h["val_acc"][k],
+                        "acc_treino": 100 * h["train_acc"][k], "cfg": cfg})
+-        curvas[cfg["nome"]] = h["val_f1_aami"]
++        curvas[cfg["nome"]] = (h["val_f1_aami"], h["val_f1_suave"])
+ 
+     tab = pd.DataFrame(linhas).sort_values("macro_f1_aami_val", ascending=False)
+     print("\n" + "=" * 86)
+     print("FASE 1 — CONFIGURAÇÕES NOS PACIENTES DE VALIDAÇÃO (teste não usado)")
+     print("=" * 86)
+-    print(f"{'Configuração':<24}{'época':>7}{'F1-AAMI':>10}{'Se S':>8}{'Se V':>8}{'Acc val':>9}{'Acc treino':>12}")
++    print("macro-F1 AAMI (N, S, V) suavizado em 5 épocas; época mínima 10")
++    print(f"{'Configuração':<24}{'parâm.':>8}{'época':>7}{'F1-AAMI':>10}{'Se S':>8}{'Se V':>8}{'Acc val':>9}{'Acc treino':>12}")
+     for _, l in tab.iterrows():
+-        print(f"{l['config']:<24}{l['melhor_epoca']:>7}{l['macro_f1_aami_val']:>9.1f}%{l['se_S_val']:>7.1f}%"
+-              f"{l['se_V_val']:>7.1f}%{l['acc_val']:>8.1f}%{l['acc_treino']:>11.1f}%")
++        print(f"{l['config']:<24}{l['parametros']:>8}{l['melhor_epoca']:>7}{l['macro_f1_aami_val']:>9.1f}%"
++              f"{l['se_S_val']:>7.1f}%{l['se_V_val']:>7.1f}%{l['acc_val']:>8.1f}%{l['acc_treino']:>11.1f}%")
+     tab.drop(columns="cfg").round(2).to_csv(os.path.join(SAIDA, "selecao_kan.csv"), index=False)
+ 
+-    escolhida = dict(tab.iloc[0]["cfg"])
+-    escolhida["epocas"] = int(tab.iloc[0]["melhor_epoca"])
+-    escolhida["macro_f1_aami_val"] = round(float(tab.iloc[0]["macro_f1_aami_val"]), 2)
++    # Regra de desempate: dentro da tolerância, a menor configuração
++    melhor_f1 = tab["macro_f1_aami_val"].max()
++    empatadas = tab[tab["macro_f1_aami_val"] >= melhor_f1 - TOLERANCIA]
++    vencedora = empatadas.sort_values(["parametros", "macro_f1_aami_val"], ascending=[True, False]).iloc[0]
++    print(f"\nDentro de {TOLERANCIA:.0f} pontos da melhor ({melhor_f1:.1f}%): "
++          + ", ".join(f"{c} ({p} parâm.)" for c, p in zip(empatadas["config"], empatadas["parametros"])))
++
++    escolhida = dict(vencedora["cfg"])
++    escolhida["epocas"] = int(vencedora["melhor_epoca"])
++    escolhida["macro_f1_aami_val"] = round(float(vencedora["macro_f1_aami_val"]), 2)
+     salvar_config(escolhida)
+-    print(f"\nEscolhida: '{escolhida['nome']}' com {escolhida['epocas']} épocas "
++    print(f"Escolhida (a menor entre as empatadas): '{escolhida['nome']}' com {escolhida['epocas']} épocas "
+           f"(macro-F1 AAMI na validação = {escolhida['macro_f1_aami_val']:.1f}%)")
+     print("Salva em firmware/generated_headers/kan_config.json — a fase 2 retreina com os 24 pacientes.")
+ 
+     plt.figure(figsize=(10, 5))
+-    for nome, c in curvas.items():
+-        plt.plot(range(1, len(c) + 1), c, label=nome)
+-    plt.xlabel("época"); plt.ylabel("macro-F1 AAMI na validação (%)")
++    for nome, (bruta, suave) in curvas.items():
++        linha, = plt.plot(range(1, len(suave) + 1), suave, label=nome)
++        plt.plot(range(1, len(bruta) + 1), bruta, color=linha.get_color(), alpha=0.25, lw=0.8)
++    plt.xlabel("época"); plt.ylabel("macro-F1 AAMI (N, S, V) na validação (%)")
+     plt.title("Fase 1 — escolha da configuração (pacientes de validação)")
+     plt.grid(alpha=0.3); plt.legend(fontsize=8)
+     plt.tight_layout(); plt.savefig(os.path.join(SAIDA, "selecao_kan.png"), dpi=120)
