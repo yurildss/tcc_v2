@@ -27,12 +27,23 @@ if logs:
 linhas = [l for l in texto.splitlines() if "Warning" not in l and "warnings.warn" not in l]
 fim_log = "\n".join(linhas[-40:]) or "(log não disponível)"
 
+# ---- Descrição do experimento (EXPERIMENTO.md do commit que rodou)
+experimento = "(sem EXPERIMENTO.md nesta branch)"
+if os.path.exists("EXPERIMENTO.md"):
+    import re
+    bruto = open("EXPERIMENTO.md", encoding="utf-8").read()
+    bruto = re.sub(r"<!--.*?-->", "", bruto, flags=re.S)
+    # rebaixa os títulos para caberem sob "### Experimento"
+    experimento = re.sub(r"^(#+)", r"\1##", bruto.strip(), flags=re.M)
+
 icone = {"success": "✅", "failure": "❌", "cancelled": "⏹️"}.get(status, "❔")
 md = [
     f"## {icone} Pipeline no Kaggle: {status}",
     f"Notebook: https://www.kaggle.com/code/{kernel_id}",
     "",
     "Log completo e arquivos gerados estão no artefato **kaggle-output** deste run.",
+    "",
+    experimento,
     "",
     "### Fim do log",
     "```", fim_log, "```",

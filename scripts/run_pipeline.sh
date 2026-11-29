@@ -6,6 +6,31 @@ INICIO_TOTAL=$SECONDS
 etapa_ini=$SECONDS
 tempo() { echo "   ⏱  $1: $(( (SECONDS - etapa_ini) / 60 )) min $(( (SECONDS - etapa_ini) % 60 )) s"; etapa_ini=$SECONDS; }
 
+# ---------------------------------------------------------------- descrição
+# EXPERIMENTO.md descreve o que este run testa. Vai para o início e o fim do
+# log e para benchmark_resultados/, junto com branch e commit.
+descrever_experimento() {
+    local branch commit
+    branch=$(git for-each-ref --format='%(refname:short)' refs/remotes/origin 2>/dev/null \
+             | grep -v '^origin$' | grep -v HEAD | sed 's#^origin/##' | head -1 || true)
+    commit=$(git log -1 --format='%h %ci — %s' 2>/dev/null || echo "?")
+    echo "##################################################################"
+    echo "# EXPERIMENTO"
+    echo "#   branch : ${branch:-?}"
+    echo "#   commit : ${commit}"
+    echo "##################################################################"
+    if [ -f EXPERIMENTO.md ]; then
+        # sem o comentário HTML de instruções
+        sed '/<!--/,/-->/d' EXPERIMENTO.md
+    else
+        echo "(sem EXPERIMENTO.md nesta branch)"
+    fi
+    echo "##################################################################"
+}
+descrever_experimento
+mkdir -p benchmark_resultados
+{ descrever_experimento; } > benchmark_resultados/EXPERIMENTO.txt
+
 
 # ---------------------------------------------------------------- experimento
 # Branch svdb-treino: junta a MIT-BIH Supraventricular (SVDB) SÓ NO TREINO.
@@ -69,3 +94,6 @@ python3 scripts/wrap_export.py
 tempo "export"
 
 echo "Pipeline finalizado em $(( (SECONDS - INICIO_TOTAL) / 60 )) min."
+echo
+echo "Resultados acima referem-se a:"
+descrever_experimento
