@@ -8,6 +8,8 @@
 # As funções de perda são as do treino original (F-beta + focal + BCE, com
 # pesos de classe derivados de falsos negativos observados num piloto).
 # =============================================================================
+import os
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -21,7 +23,16 @@ LABEL_SMOOTH     = 0.1
 W_FBETA          = 0.34
 W_FOCAL          = 0.33
 W_BCE            = 0.33
-GRID_UPDATE_FREQ = 50
+# Grade das B-splines. O pykan cria a grade em [-1, 1]; fora dela a spline
+# fica incompleta (e é zero além de ±2,2 com grid=5, k=3), sobrando só o termo
+# base (SiLU). Antes a grade só era atualizada quando a época era múltipla de
+# 50, ou seja, nunca nos treinos de 10 a 40 épocas. Agora ela é ajustada aos
+# dados (quantis das ativações de cada camada) no início das épocas listadas
+# em GRID_EPOCAS, como o fit() do pykan faz no começo do treino. A mesma
+# agenda vale nas fases 1 e 2 (a época escolhida é sempre >= 10).
+#   GRID_EPOCAS=""  -> nunca atualiza (para comparar com o comportamento antigo
+#                      nos treinos curtos)
+GRID_EPOCAS = {int(e) for e in os.environ.get("GRID_EPOCAS", "1,2,3,4,5").split(",") if e.strip()}
 
 # Escolha da época na validação (fase 1). Com só 4 pacientes de validação a
 # curva oscila; o máximo bruto caía num pico isolado logo no início (época 3)
@@ -186,7 +197,7 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
     estados = []          # estado de cada época (fase 1), para restaurar a escolhida
 
     for ep in range(1, epocas + 1):
-        if ep % GRID_UPDATE_FREQ == 0:
+        if ep in GRID_EPOCAS:
             model.train()
             with torch.no_grad():
                 model.update_grid(X_tr)
