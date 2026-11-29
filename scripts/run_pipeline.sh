@@ -7,6 +7,19 @@ etapa_ini=$SECONDS
 tempo() { echo "   ⏱  $1: $(( (SECONDS - etapa_ini) / 60 )) min $(( (SECONDS - etapa_ini) % 60 )) s"; etapa_ini=$SECONDS; }
 
 
+# ---------------------------------------------------------------- experimento
+# Branch svdb-treino: junta a MIT-BIH Supraventricular (SVDB) SÓ NO TREINO.
+# Validação e teste continuam MIT-BIH (DS2), comparáveis com os runs anteriores.
+#   EXTRA_DB=""          -> só MIT-BIH (igual à branch validacao-entre-pacientes)
+#   HARMONIZAR_BANDA=1   -> passa-baixa de 60 Hz em todos os registros
+#   FRAC_EXTRA=0.5       -> no máximo 50% de cada classe vem da SVDB
+#   SVDB_MAX_N=500       -> N da SVDB guardados por registro
+export EXTRA_DB="${EXTRA_DB-svdb}"
+export HARMONIZAR_BANDA="${HARMONIZAR_BANDA:-0}"
+export FRAC_EXTRA="${FRAC_EXTRA:-0.5}"
+export SVDB_MAX_N="${SVDB_MAX_N:-500}"
+echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N}"
+
 echo "1/7 - Ingest raw data"
 python3 scripts/wrap_ingest.py
 tempo "ingest"

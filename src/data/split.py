@@ -59,6 +59,22 @@ PACED_TEST  = ["102", "217"]
 RECORDS_TRAIN = set(DS1 + PACED_TRAIN)
 RECORDS_TEST  = set(DS2 + PACED_TEST)
 
+# Bases extras (EXTRA_DB no ingest.py, ex.: SVDB): os registros vão TODOS para o
+# treino (fase 1 e fase 2). Validação e teste continuam só MIT-BIH, então os
+# números seguem comparáveis com os experimentos anteriores.
+EXTRA_JSON = "data/raw/extra_records.json"
+
+
+def carregar_extras():
+    if not os.path.exists(EXTRA_JSON):
+        return set()
+    import json
+    with open(EXTRA_JSON) as f:
+        return {str(r) for recs in json.load(f).values() for r in recs}
+
+
+RECORDS_EXTRA = carregar_extras()
+
 # Nome gerado pelo prepare.py: <classe>_beat_<N>_<record>_labeled.csv
 REC_PAT = re.compile(r"_(\d{3})_labeled\.csv$")
 
@@ -73,6 +89,7 @@ def record_of(fname):
 def main():
     assert len(RECORDS_TRAIN) == 24 and len(RECORDS_TEST) == 24
     assert not (RECORDS_TRAIN & RECORDS_TEST), "Registro em treino E teste!"
+    assert not (RECORDS_EXTRA & (RECORDS_TRAIN | RECORDS_TEST)), "Registro extra com nome do MIT-BIH!"
 
     random.seed(SEED)
 
@@ -85,6 +102,7 @@ def main():
                      if os.path.isdir(os.path.join(INPUT_DIR, c)))
 
     recs_vistos = {"train": set(), "val": set(), "test": set()}
+    extra_por_classe = defaultdict(int)
     contagem = defaultdict(dict)
     desconhecidos = set()
 
@@ -93,10 +111,12 @@ def main():
         assert not any("_aug_" in f for f in files), \
             f"Aumentados em {INPUT_DIR}/{cls}: o split deve rodar ANTES do augment."
 
-        train_files, test_files = [], []
+        train_files, test_files, extra_files = [], [], []
         for f in files:
             rec = record_of(f)
-            if rec in RECORDS_TRAIN:
+            if rec in RECORDS_EXTRA:
+                extra_files.append(f)
+            elif rec in RECORDS_TRAIN:
                 train_files.append(f)
             elif rec in RECORDS_TEST:
                 test_files.append(f)
@@ -112,6 +132,10 @@ def main():
             random.shuffle(train_files)
             n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
             val_files, train_files = train_files[:n_val], train_files[n_val:]
+
+        # Extras entram só no treino, depois da escolha da validação
+        train_files = train_files + extra_files
+        extra_por_classe[cls] = len(extra_files)
 
         for split, lista, dst_root in [
             ("train", train_files, TRAIN_ORIG_DIR),
@@ -136,30 +160,37 @@ def main():
     assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
     assert not (recs_vistos["val"] & recs_vistos["test"]),   "VAZAMENTO val/teste"
     assert recs_vistos["val"] <= RECORDS_TRAIN
+    assert not (RECORDS_EXTRA & (recs_vistos["val"] | recs_vistos["test"])), "Base extra fora do treino!"
     if VAL_MODE == "pacientes":
         assert not (recs_vistos["train"] & recs_vistos["val"]), "VAZAMENTO treino/validação"
         assert recs_vistos["val"] == set(RECORDS_VAL), f"Pacientes de validação: {recs_vistos['val']}"
 
-    faltando = [c for c in classes if contagem[c]["train"] == 0 or contagem[c]["test"] == 0]
+    faltando = [c for c in classes
+                if contagem[c]["train"] - extra_por_classe[c] == 0 or contagem[c]["test"] == 0]
 
     # ------------------------------------------------------------------ relatório
     print("=" * 60)
     print("Split inter-paciente (DS1/DS2 + marcapassos)")
     print("=" * 60)
-    print(f"Registros treino ({len(recs_vistos['train'])}): {sorted(recs_vistos['train'])}")
+    recs_train_mit = sorted(recs_vistos['train'] - RECORDS_EXTRA)
+    print(f"Registros treino ({len(recs_train_mit)}): {recs_train_mit}")
+    if RECORDS_EXTRA:
+        n_ext = len(recs_vistos['train'] & RECORDS_EXTRA)
+        print(f"Registros extras no treino: {n_ext} (base extra, só treino)")
     print(f"Registros val    ({len(recs_vistos['val'])}): {sorted(recs_vistos['val'])}"
           f"  [modo: {VAL_MODE}]")
     print(f"Registros teste  ({len(recs_vistos['test'])}): {sorted(recs_vistos['test'])}")
-    print(f"\n{'Classe':<7}{'Train':>9}{'Val':>8}{'Test':>9}")
-    print("-" * 33)
+    print(f"\n{'Classe':<7}{'Train':>9}{'(extra)':>9}{'Val':>8}{'Test':>9}")
+    print("-" * 42)
     tot = defaultdict(int)
     for c in classes:
         r = contagem[c]
-        print(f"{c:<7}{r['train']:>9,}{r['val']:>8,}{r['test']:>9,}")
+        print(f"{c:<7}{r['train']:>9,}{extra_por_classe[c]:>9,}{r['val']:>8,}{r['test']:>9,}")
         for k in r:
             tot[k] += r[k]
-    print("-" * 33)
-    print(f"{'TOTAL':<7}{tot['train']:>9,}{tot['val']:>8,}{tot['test']:>9,}")
+    print("-" * 42)
+    print(f"{'TOTAL':<7}{tot['train']:>9,}{sum(extra_por_classe.values()):>9,}"
+          f"{tot['val']:>8,}{tot['test']:>9,}")
     print("\nTreino ainda SEM augmentation — rode src/data/augment.py em seguida.")
 
     if faltando:

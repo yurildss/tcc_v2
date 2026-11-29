@@ -67,6 +67,30 @@ df.columns = (
       .str.replace(r"^['\"]|['\"]$", "", regex=True)
 )
 
+# -----------------------------------------------------------------------------
+# Bases extras (só treino): lista gravada pelo ingest.py (EXTRA_DB)
+# -----------------------------------------------------------------------------
+import json
+EXTRA_JSON = "data/raw/extra_records.json"
+EXTRA_CSV  = {"svdb": "data/raw/svdb_all_records.csv"}
+REGISTROS_EXTRA = set()
+if os.path.exists(EXTRA_JSON):
+    with open(EXTRA_JSON) as f:
+        extras = json.load(f)
+    for base, recs in extras.items():
+        if not recs:
+            continue
+        df_extra = pd.read_csv(EXTRA_CSV[base])
+        print(f"Base extra '{base}': {df_extra['record'].nunique()} registros, {len(df_extra):,} linhas (360 Hz)")
+        df = pd.concat([df, df_extra[['channel_0', 'sample #', 'type', 'record']]], ignore_index=True)
+        REGISTROS_EXTRA |= {str(r) for r in recs}
+        del df_extra
+
+# Na SVDB o N é abundante em todos os 78 registros. Limitamos o N extra por
+# registro só para economizar disco e tempo: a proporção MIT/extra que entra no
+# treino é decidida depois, no augment.py (FRAC_EXTRA).
+SVDB_MAX_N = int(os.environ.get("SVDB_MAX_N", "500"))
+
 # Substitui a anotação "/" por "B" — o caractere "/" quebra caminhos
 # de arquivo no Windows e é interpretado como separador de diretório.
 # Feito ANTES de qualquer processamento para garantir consistência.
@@ -101,6 +125,26 @@ print(f"Anotações que não são batimentos (viram 'NC'): {int(nao_batimento.su
 print(df.loc[nao_batimento, 'type'].value_counts().to_string())
 df.loc[nao_batimento, 'type'] = 'NC'
 print()
+
+# =============================================================================
+# HARMONIZAÇÃO DE BANDA (opcional, HARMONIZAR_BANDA=1)
+# =============================================================================
+# A SVDB foi gravada a 128 Hz: depois de reamostrada para 360 Hz ela não tem
+# conteúdo acima de 64 Hz, e o MIT-BIH tem. Como a SVDB entra quase só com
+# N/A/V, o modelo poderia aprender "sinal sem alta frequência = A" (atalho de
+# base, não de fisiologia). Com HARMONIZAR_BANDA=1 aplicamos o mesmo passa-baixa
+# de 60 Hz (Butterworth de 4ª ordem, ida e volta, sem defasagem) em TODOS os
+# registros das duas bases, treino e teste.
+if os.environ.get("HARMONIZAR_BANDA", "0") == "1":
+    from scipy.signal import butter, sosfiltfilt
+    sos = butter(4, 60.0, btype='low', fs=360, output='sos')
+    rec_arr = df['record'].to_numpy()
+    sig_arr = df['channel_0'].to_numpy(dtype=np.float64).copy()
+    cortes  = np.flatnonzero(rec_arr[1:] != rec_arr[:-1]) + 1
+    for ini, fim in zip(np.r_[0, cortes], np.r_[cortes, len(df)]):
+        sig_arr[ini:fim] = sosfiltfilt(sos, sig_arr[ini:fim])
+    df['channel_0'] = sig_arr
+    print("Harmonização de banda: passa-baixa de 60 Hz aplicado em todos os registros\n")
 
 # =============================================================================
 # ESTATÍSTICAS POR PACIENTE (normalização inter-paciente)
@@ -239,6 +283,8 @@ for rec_idx, (record_name, df_record) in enumerate(df.groupby('record', sort=Tru
 
         # Aplica limite por record
         limite = MAX_POR_CLASSE_POR_RECORD.get(cls, None)
+        if cls == 'N' and str(record_name).split('_')[0] in REGISTROS_EXTRA:
+            limite = SVDB_MAX_N
         if limite is not None and count_neste_record[cls] >= limite:
             skipped_max[cls] += 1
             continue

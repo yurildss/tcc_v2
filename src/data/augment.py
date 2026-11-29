@@ -21,6 +21,30 @@ OUTPUT_DIR = os.environ.get("AUG_OUTPUT", "data/processed/split/train")
 SEED       = 42
 FS         = 360
 
+# Bases extras (EXTRA_DB no ingest.py, ex.: SVDB) — só aparecem no treino.
+# FRAC_EXTRA = fração MÁXIMA de cada classe que pode vir da base extra. Com a
+# mesma fração em N, A e V, a base de origem deixa de "dizer" a classe (senão
+# quase todo A viria da SVDB e quase todo N do MIT-BIH, e o modelo poderia
+# aprender a reconhecer a base em vez do batimento). O augmentation usa só
+# originais do MIT-BIH quando existem.
+EXTRA_JSON = "data/raw/extra_records.json"
+FRAC_EXTRA = float(os.environ.get("FRAC_EXTRA", "0.5"))
+
+
+def _carregar_extras():
+    if not os.path.exists(EXTRA_JSON):
+        return set()
+    import json
+    with open(EXTRA_JSON) as f:
+        return {str(r) for recs in json.load(f).values() for r in recs}
+
+
+REGISTROS_EXTRA = _carregar_extras()
+
+
+def eh_extra(fname):
+    return fname.rsplit('_', 2)[-2] in REGISTROS_EXTRA   # ..._<record>_labeled.csv
+
 # Classes que recebem augmentation (as demais só copiam/subsamplelam)
 CLASSES_AUG = {'A', 'B', 'F', 'R', 'V', 'f'}
 
@@ -165,11 +189,28 @@ for cls in sorted(METAS.keys()):
     out_path = os.path.join(OUTPUT_DIR, cls)
 
     # ---- Seleciona quantos originais copiar ----
-    if n_orig >= meta:
-        selecionados = random.sample(originais, meta)
-        print(f"    Subsample: {n_orig:,} → {meta:,} originais")
+    extras = [o for o in originais if eh_extra(o['fname'])]
+    if not extras:
+        # Comportamento original (só MIT-BIH): mesmo sorteio de sempre
+        if n_orig >= meta:
+            selecionados = random.sample(originais, meta)
+            print(f"    Subsample: {n_orig:,} → {meta:,} originais")
+        else:
+            selecionados = originais
+        pool_aug = selecionados
     else:
-        selecionados = originais
+        mit = [o for o in originais if not eh_extra(o['fname'])]
+        n_extra = min(len(extras), int(round(meta * FRAC_EXTRA)))
+        # Classe sem augmentation e com MIT-BIH insuficiente: completa com extras
+        if cls not in CLASSES_AUG and len(mit) < meta - n_extra:
+            n_extra = min(len(extras), meta - len(mit))
+        n_mit = meta - n_extra
+        mit_sel   = random.sample(mit, n_mit) if len(mit) > n_mit else mit
+        extra_sel = random.sample(extras, n_extra) if len(extras) > n_extra else extras
+        selecionados = mit_sel + extra_sel
+        pool_aug = mit_sel if mit_sel else extra_sel
+        print(f"    MIT-BIH: {len(mit):,} originais → {len(mit_sel):,} | "
+              f"extra: {len(extras):,} → {len(extra_sel):,} (máx. {FRAC_EXTRA:.0%} da meta)")
 
     # Copia originais selecionados
     for item in selecionados:
@@ -197,7 +238,7 @@ for cls in sorted(METAS.keys()):
     while aug_gerado < n_aug_necessario and tentativas < max_tent:
         tentativas += 1
 
-        item    = random.choice(selecionados)
+        item    = random.choice(pool_aug)
         df_orig = item['df'].copy()
         signal  = df_orig['channel_0'].values.astype(np.float32)
         samples = df_orig['sample #'].values.astype(np.int64)
