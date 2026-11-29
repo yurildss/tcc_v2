@@ -69,9 +69,10 @@ echo "5/7 - Extract + build pipeline"
 python3 scripts/wrap_pipeline_kan.py
 tempo "extração de features"
 
-echo "5.5/7 - Diagnóstico das features de QRS e RR"
+echo "5.5/7 - Diagnóstico das features de QRS, RR e V1"
 python3 -m src.analysis.diag_qrs
 python3 -m src.analysis.plot_qrs
+python3 -m src.analysis.diag_v1
 tempo "diagnóstico"
 
 echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"

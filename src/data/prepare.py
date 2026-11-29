@@ -18,8 +18,9 @@
 #
 # SAÍDA:
 #   data/processed/cut_beats/<classe>/<classe>_beat_<N>_<record>.csv
-#   Colunas: channel_0, sample #, type
-#   (channel_1 descartado — trabalhamos só com channel_0)
+#   Colunas: channel_0, channel_1, sample #, type, rr_local
+#   channel_0 = MLII; channel_1 = V1 quando o registro tem V1, senão NaN
+#   (ver "SEGUNDA DERIVAÇÃO" abaixo; branch lr-bloqueio-ramo)
 #
 # =============================================================================
 
@@ -57,8 +58,7 @@ MAX_POR_CLASSE_POR_RECORD = {
 # =============================================================================
 
 print("Carregando CSV...")
-# channel_1 não é usado: não carregar economiza memória e tempo (31 mi de linhas)
-df = pd.read_csv(CSV_FILE, usecols=lambda c: c.strip().strip("'\"") != 'channel_1')
+df = pd.read_csv(CSV_FILE)
 
 # Limpa nomes de colunas (remove espaços e aspas extras)
 df.columns = (
@@ -82,7 +82,10 @@ if os.path.exists(EXTRA_JSON):
             continue
         df_extra = pd.read_csv(EXTRA_CSV[base])
         print(f"Base extra '{base}': {df_extra['record'].nunique()} registros, {len(df_extra):,} linhas (360 Hz)")
-        df = pd.concat([df, df_extra[['channel_0', 'sample #', 'type', 'record']]], ignore_index=True)
+        # O ECG2 da SVDB não é uma derivação padronizada: o canal 1 fica NaN
+        df_extra['channel_1'] = np.nan
+        df = pd.concat([df, df_extra[['channel_0', 'channel_1', 'sample #', 'type', 'record']]],
+                       ignore_index=True)
         REGISTROS_EXTRA |= {str(r) for r in recs}
         del df_extra
 
@@ -90,6 +93,42 @@ if os.path.exists(EXTRA_JSON):
 # registro só para economizar disco e tempo: a proporção MIT/extra que entra no
 # treino é decidida depois, no augment.py (FRAC_EXTRA).
 SVDB_MAX_N = int(os.environ.get("SVDB_MAX_N", "500"))
+
+# =============================================================================
+# SEGUNDA DERIVAÇÃO (channel_1)
+# =============================================================================
+# data/raw/record_leads.json (gravado pelo ingest.py) diz qual derivação é cada
+# canal. O bloqueio de ramo tem morfologia típica em V1 (rSR' no direito, QS/rS
+# largo no esquerdo), e um aparelho real teria a 2ª derivação FIXA. Por isso:
+#   - registros com MLII no canal 1 (114: V5/MLII) têm os canais trocados,
+#     para o channel_0 ser MLII como nos demais;
+#   - o channel_1 só é mantido quando é V1; nos outros registros (V2, V4, V5
+#     e toda a SVDB) vira NaN, e as features de V1 recebem um valor neutro
+#     em src/models/pipeline_kan.py.
+LEADS_JSON = "data/raw/record_leads.json"
+with open(LEADS_JSON) as f:
+    DERIVACOES = json.load(f)
+
+# nome no CSV ("100_labeled") -> registro ("100"); evita split em 80 mi de strings
+NOME_NO_CSV = {str(u).split('_')[0]: u for u in df['record'].unique()}
+rec_arr_full = df['record'].to_numpy()
+trocados, sem_v1 = [], []
+for rec, nomes in sorted(DERIVACOES.items()):
+    if len(nomes) < 2 or rec not in NOME_NO_CSV:
+        continue
+    mask = rec_arr_full == NOME_NO_CSV[rec]
+    if nomes[0] != 'MLII' and nomes[1] == 'MLII':
+        df.loc[mask, ['channel_0', 'channel_1']] = df.loc[mask, ['channel_1', 'channel_0']].to_numpy()
+        nomes = [nomes[1], nomes[0]]
+        trocados.append(rec)
+    if nomes[1] != 'V1':
+        df.loc[mask, 'channel_1'] = np.nan
+        sem_v1.append(f"{rec}({nomes[1]})")
+del rec_arr_full
+print(f"Canais trocados (channel_0 passa a ser MLII): {' '.join(trocados) or 'nenhum'}")
+print(f"Sem V1 no canal 1 (channel_1 = NaN): {' '.join(sem_v1) or 'nenhum'}"
+      + (f" + {len(REGISTROS_EXTRA)} registros extras" if REGISTROS_EXTRA else ""))
+print()
 
 # Substitui a anotação "/" por "B" — o caractere "/" quebra caminhos
 # de arquivo no Windows e é interpretado como separador de diretório.
@@ -139,11 +178,13 @@ if os.environ.get("HARMONIZAR_BANDA", "0") == "1":
     from scipy.signal import butter, sosfiltfilt
     sos = butter(4, 60.0, btype='low', fs=360, output='sos')
     rec_arr = df['record'].to_numpy()
-    sig_arr = df['channel_0'].to_numpy(dtype=np.float64).copy()
     cortes  = np.flatnonzero(rec_arr[1:] != rec_arr[:-1]) + 1
-    for ini, fim in zip(np.r_[0, cortes], np.r_[cortes, len(df)]):
-        sig_arr[ini:fim] = sosfiltfilt(sos, sig_arr[ini:fim])
-    df['channel_0'] = sig_arr
+    for canal in ('channel_0', 'channel_1'):
+        sig_arr = df[canal].to_numpy(dtype=np.float64).copy()
+        for ini, fim in zip(np.r_[0, cortes], np.r_[cortes, len(df)]):
+            if np.isfinite(sig_arr[ini:fim]).all():
+                sig_arr[ini:fim] = sosfiltfilt(sos, sig_arr[ini:fim])
+        df[canal] = sig_arr
     print("Harmonização de banda: passa-baixa de 60 Hz aplicado em todos os registros\n")
 
 # =============================================================================
@@ -155,6 +196,7 @@ if os.environ.get("HARMONIZAR_BANDA", "0") == "1":
 # src/features/extract.py usa para normalizar as features:
 #   rr_ref  : mediana dos intervalos RR entre batimentos consecutivos (amostras)
 #   amp_ref : mediana da amplitude pico-a-pico do QRS (janela ±60 ms) em mV
+#   amp_ref_1: o mesmo no canal 1 (V1), só nos registros que têm V1
 # Não usam rótulo de classe, só a posição dos batimentos — no ESP32, em modo
 # "grava e analisa", essas medianas são calculadas sobre o registro gravado.
 STATS_FILE   = "data/processed/record_stats.json"
@@ -168,15 +210,22 @@ def estatisticas_registro(df_record):
     pos     = np.flatnonzero(df_record['type'].to_numpy() != 'NC')
     rr = np.diff(samples[pos])
     rr = rr[rr > 0]
-    ptp = []
-    for p in pos:
-        ini, fim = max(0, p - MEIA_JANELA_QRS), min(len(sig), p + MEIA_JANELA_QRS + 1)
-        ptp.append(np.ptp(sig[ini:fim]))
-    return {
+    def amp_mediana(s):
+        ptp = []
+        for p in pos:
+            ini, fim = max(0, p - MEIA_JANELA_QRS), min(len(s), p + MEIA_JANELA_QRS + 1)
+            ptp.append(np.ptp(s[ini:fim]))
+        return float(np.median(ptp))
+
+    stats = {
         'rr_ref':    float(np.median(rr)),
-        'amp_ref':   float(np.median(ptp)),
+        'amp_ref':   amp_mediana(sig),
         'n_batidas': int(len(pos)),
     }
+    sig1 = df_record['channel_1'].to_numpy(dtype=np.float64)
+    if np.isfinite(sig1).all():
+        stats['amp_ref_1'] = amp_mediana(sig1)
+    return stats
 
 
 # =============================================================================
@@ -196,7 +245,7 @@ def extrair_batimentos(df_record, record_name):
     resultados = []
 
     samples_rec = df_record['sample #'].to_numpy()
-    colunas_rec = df_record[['channel_0', 'sample #', 'type']]
+    colunas_rec = df_record[['channel_0', 'channel_1', 'sample #', 'type']]
 
     # Todas as linhas anotadas (picos R) — em ordem de sample
     anotados = df_record[df_record['type'] != 'NC'].reset_index(drop=True)
@@ -265,12 +314,13 @@ def salvar_segmento(seg, fpath, rr_local):
     central até a extração de features: o segmento só tem 3 picos e não
     permite calculá-lo lá. O augment copia o DataFrame inteiro e a preserva."""
     ch = seg['channel_0'].tolist()
+    c1 = seg['channel_1'].tolist()      # NaN (sem V1) é gravado como "nan"
     sm = seg['sample #'].tolist()
     tp = seg['type'].tolist()
     rl = repr(float(rr_local))
     with open(fpath, 'w', newline='') as f:
-        f.write('channel_0,sample #,type,rr_local\n')
-        f.write(''.join(f'{c!r},{s},{t},{rl}\n' for c, s, t in zip(ch, sm, tp)))
+        f.write('channel_0,channel_1,sample #,type,rr_local\n')
+        f.write(''.join(f'{c!r},{v!r},{s},{t},{rl}\n' for c, v, s, t in zip(ch, c1, sm, tp)))
 
 
 # =============================================================================

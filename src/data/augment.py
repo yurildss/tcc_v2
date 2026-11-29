@@ -73,38 +73,52 @@ PARAMS = {
 # =============================================================================
 # TÉCNICAS INDIVIDUAIS
 # =============================================================================
+# Cada técnica recebe uma LISTA de canais (channel_0 e, se houver V1,
+# channel_1) e aplica a MESMA transformação em todos: mesmo deslocamento,
+# mesma escala, mesma oscilação de linha de base (frequência e fase), mesma
+# janela de suavização. Só o ruído do jitter é independente por canal.
+# Os sorteios do channel_0 usam os geradores de sempre (random/np.random) na
+# mesma ordem de antes; o que o channel_1 precisa a mais vem de RNG_CANAL1.
+# Assim o channel_0 aumentado é idêntico ao da linha de base com 1 derivação.
+RNG_CANAL1 = np.random.default_rng(SEED + 1)
 
-def t_timeshift(signal, samples, shift_range=(-20, 20)):
+
+def t_timeshift(canais, samples, shift_range=(-20, 20)):
     shift = random.randint(*shift_range)
     new_samples = samples + shift
     if new_samples.min() < 0:
         new_samples -= new_samples.min()
-    return signal.copy(), new_samples
+    return [c.copy() for c in canais], new_samples
 
-def t_jitter(signal, samples, noise_factor=(0.002, 0.008)):
+def t_jitter(canais, samples, noise_factor=(0.002, 0.008)):
     factor = random.uniform(*noise_factor)
-    noise  = np.random.normal(0, np.std(signal) * factor,
-                              size=len(signal)).astype(np.float32)
-    return signal + noise, samples
+    saida = []
+    for k, c in enumerate(canais):
+        gerar = np.random.normal if k == 0 else RNG_CANAL1.normal
+        noise = gerar(0, np.std(c) * factor, size=len(c)).astype(np.float32)
+        saida.append(c + noise)
+    return saida, samples
 
-def t_amplitude_scale(signal, samples, scale_range=(0.85, 1.15)):
-    return signal * random.uniform(*scale_range), samples
+def t_amplitude_scale(canais, samples, scale_range=(0.85, 1.15)):
+    escala = random.uniform(*scale_range)
+    return [c * escala for c in canais], samples
 
-def t_baseline_wander(signal, samples,
+def t_baseline_wander(canais, samples,
                       freq_range=(0.05, 0.5), amp_range=(0.01, 0.05)):
-    amp   = random.uniform(*amp_range) * np.ptp(signal)
-    freq  = random.uniform(*freq_range)
-    phase = random.uniform(0, 2 * np.pi)
-    t     = samples / FS
-    wander = (amp * np.sin(2 * np.pi * freq * t + phase)).astype(np.float32)
-    return signal + wander, samples
+    amp_rel = random.uniform(*amp_range)          # fração do pico-a-pico de cada canal
+    freq    = random.uniform(*freq_range)
+    phase   = random.uniform(0, 2 * np.pi)
+    onda    = np.sin(2 * np.pi * freq * (samples / FS) + phase)
+    return [c + (amp_rel * np.ptp(c) * onda).astype(np.float32) for c in canais], samples
 
-def t_smooth(signal, samples, window_range=(2, 4)):
+def t_smooth(canais, samples, window_range=(2, 4)):
     w      = random.randint(*window_range)
     kernel = np.ones(w, dtype=np.float32) / w
-    padded = np.pad(signal, (w // 2, w - w // 2 - 1), mode='edge')
-    result = np.convolve(padded, kernel, mode='valid').astype(np.float32)
-    return result, samples
+    saida = []
+    for c in canais:
+        padded = np.pad(c, (w // 2, w - w // 2 - 1), mode='edge')
+        saida.append(np.convolve(padded, kernel, mode='valid').astype(np.float32))
+    return saida, samples
 
 TECNICAS_FN = {
     'timeshift':       t_timeshift,
@@ -118,13 +132,13 @@ TECNICAS_FN = {
 # APLICADOR COM COMBINAÇÃO ALEATÓRIA
 # =============================================================================
 
-def aplicar_combinacao(signal, samples):
+def aplicar_combinacao(canais, samples):
     todas = list(TECNICAS_FN.keys())
 
     n_tec = random.choices([1, 2, 3], weights=[0.3, 0.5, 0.2])[0]
     escolhidas = random.sample(todas, n_tec)
 
-    sig_aug  = signal.copy().astype(np.float32)
+    sig_aug  = [c.copy().astype(np.float32) for c in canais]
     smp_aug  = samples.copy()
 
     for tec in escolhidas:
@@ -242,21 +256,29 @@ for cls in sorted(METAS.keys()):
         df_orig = item['df'].copy()
         signal  = df_orig['channel_0'].values.astype(np.float32)
         samples = df_orig['sample #'].values.astype(np.int64)
+        canais  = [signal]
+        # channel_1 entra só quando é V1 (sem NaN); senão continua NaN na cópia
+        if 'channel_1' in df_orig.columns:
+            v1 = df_orig['channel_1'].values.astype(np.float32)
+            if np.isfinite(v1).all():
+                canais.append(v1)
 
         try:
-            sig_aug, smp_aug, tecnicas_usadas = aplicar_combinacao(signal, samples)
+            sig_aug, smp_aug, tecnicas_usadas = aplicar_combinacao(canais, samples)
         except Exception:
             continue
 
         # Validação
-        if not np.all(np.isfinite(sig_aug)):
+        if not all(np.all(np.isfinite(c)) for c in sig_aug):
             continue
-        if len(sig_aug) != len(signal):
+        if any(len(c) != len(signal) for c in sig_aug):
             continue
 
         # Monta DataFrame
         df_aug              = df_orig.copy()
-        df_aug['channel_0'] = sig_aug
+        df_aug['channel_0'] = sig_aug[0]
+        if len(sig_aug) > 1:
+            df_aug['channel_1'] = sig_aug[1]
         df_aug['sample #']  = smp_aug
 
         # Nome do arquivo com técnicas usadas no nome para rastreabilidade

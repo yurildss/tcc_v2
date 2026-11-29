@@ -16,7 +16,7 @@ CONFIG_PATH = "firmware/generated_headers/kan_config.json"
 # Configuração original do TCC (usada se a fase 1 não tiver rodado)
 CONFIG_PADRAO = {
     "nome": "base",
-    "hidden": [32, 16],         # 49 -> 32 -> 16 -> 8
+    "hidden": [32, 16],         # 60 -> 32 -> 16 -> 8
     "grid": 5,
     "k": 3,
     "lr": 1e-3,

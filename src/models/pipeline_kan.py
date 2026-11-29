@@ -21,9 +21,10 @@ from src.features.extract import (
     extract_features,
     load_signal_with_structure,
     FS,
+    IDX_V1,
 )
 
-N_FEATURES = 49
+N_FEATURES = 60
 
 
 N_PROCESSOS = os.cpu_count() or 1
@@ -68,11 +69,35 @@ def build_dataset(root_dir, fs=FS):
             print(f"    ex.: {e}")
 
     X = np.array(X, dtype=np.float32)
-    # Uma única linha com NaN/inf contamina todos os pesos do KAN no 1º batch
-    assert np.isfinite(X).all(), (
-        f"{(~np.isfinite(X)).any(axis=1).sum()} amostras com features não finitas em {root_dir}"
+    # Uma única linha com NaN/inf contamina todos os pesos do KAN no 1º batch.
+    # Só as features de V1 podem ser NaN (registro sem V1), e sempre todas juntas.
+    assert np.isfinite(X[:, :IDX_V1]).all(), (
+        f"{(~np.isfinite(X[:, :IDX_V1])).any(axis=1).sum()} amostras com features não finitas em {root_dir}"
     )
+    sem_v1 = ~np.isfinite(X[:, IDX_V1:])
+    assert (sem_v1.all(axis=1) == sem_v1.any(axis=1)).all(), "features de V1 parcialmente NaN"
     return X, np.array(y), np.array(recs)
+
+
+# ---- Registros sem V1 (V2/V4/V5 no canal 1 e toda a SVDB): as features de
+#      V1 recebem a mediana do treino, um valor "neutro" (≈ 0 depois do
+#      StandardScaler). Sem coluna indicadora de propósito: na prática ela
+#      diria "é da SVDB", um atalho de base de dados, não de fisiologia.
+def mediana_v1(X_ref):
+    return np.nanmedian(X_ref[:, IDX_V1:], axis=0)
+
+
+def preencher_v1(X, mediana):
+    X = X.copy()
+    cols = X[:, IDX_V1:]
+    falta = ~np.isfinite(cols)
+    cols[falta] = np.broadcast_to(mediana, cols.shape)[falta]
+    X[:, IDX_V1:] = cols
+    return X
+
+
+def tem_v1(X):
+    return np.isfinite(X[:, IDX_V1]).astype(np.int8)
 
 
 DATASET_ROOT = "data/processed/split"
@@ -99,6 +124,21 @@ assert X_train.shape[1] == N_FEATURES, (
     f"Esperado {N_FEATURES} features, obtido {X_train.shape[1]}."
 )
 
+v1_train, v1_full, v1_val, v1_test = map(tem_v1, (X_train, X_full, X_val, X_test))
+print("\nBatimentos COM V1 (os demais recebem a mediana do treino nas features de V1):")
+for nome, ys, v in (("treino fase 1", y_train, v1_train), ("treino final", y_full, v1_full),
+                    ("validação", y_val, v1_val), ("teste", y_test, v1_test)):
+    por_classe = "  ".join(f"{c} {100 * v[ys == c].mean():.0f}%" for c in sorted(set(ys)))
+    print(f"  {nome:<14}: {100 * v.mean():5.1f}% | {por_classe}")
+
+mediana_sel  = mediana_v1(X_train)      # fase 1: só os 20 pacientes de treino
+mediana_full = mediana_v1(X_full)       # final : os 24 pacientes
+X_train_p1 = preencher_v1(X_train, mediana_sel)
+X_val_p1   = preencher_v1(X_val,   mediana_sel)
+X_full     = preencher_v1(X_full,  mediana_full)
+X_val      = preencher_v1(X_val,   mediana_full)
+X_test     = preencher_v1(X_test,  mediana_full)
+
 encoder      = LabelEncoder().fit(sorted(set(y_full) | set(y_test)))
 class_names  = list(encoder.classes_)
 num_classes  = len(class_names)
@@ -110,9 +150,9 @@ salvar = lambda nome, arr: np.save(os.path.join(npy_dir, f"{nome}.npy"), arr)
 
 # ---- FASE 1 (escolha da configuração): StandardScaler ajustado só nos 20
 #      pacientes de treino; a validação é escalonada com ele.
-scaler_sel = StandardScaler().fit(X_train)
-salvar("X_train_sel", scaler_sel.transform(X_train)); salvar("y_train_sel", enc(y_train))
-salvar("X_val_sel",   scaler_sel.transform(X_val));   salvar("y_val_sel",   enc(y_val))
+scaler_sel = StandardScaler().fit(X_train_p1)
+salvar("X_train_sel", scaler_sel.transform(X_train_p1)); salvar("y_train_sel", enc(y_train))
+salvar("X_val_sel",   scaler_sel.transform(X_val_p1));   salvar("y_val_sel",   enc(y_val))
 
 # ---- FINAL (treino com 24 pacientes, benchmark, teste e ESP32): scaler
 #      ajustado nos 24 pacientes. É este scaler.pkl que vai para o firmware.
@@ -125,6 +165,10 @@ y_train_enc, y_val_enc, y_test_enc = enc(y_full), enc(y_val), enc(y_test)
 os.makedirs("firmware/generated_headers", exist_ok=True)
 joblib.dump(scaler,  "firmware/generated_headers/scaler.pkl")
 joblib.dump(encoder, "firmware/generated_headers/encoder.pkl")
+# valor usado nas features de V1 quando o registro não tem V1 (antes do scaler)
+import json
+with open("firmware/generated_headers/v1_mediana.json", "w") as f:
+    json.dump([float(v) for v in mediana_full], f, indent=1)
 print("Scaler (24 pacientes) e encoder salvos em firmware/generated_headers/")
 
 salvar("X_train", X_train_scaled); salvar("y_train", y_train_enc)
@@ -133,6 +177,9 @@ salvar("X_test",  X_test_scaled);  salvar("y_test",  y_test_enc)
 # Paciente de origem de cada linha (para diagnósticos por paciente)
 salvar("r_train", r_full); salvar("r_val", r_val); salvar("r_test", r_test)
 salvar("r_train_sel", r_train)
+# 1 = batimento com V1 real; 0 = features de V1 preenchidas com a mediana
+salvar("v1_train", v1_full); salvar("v1_val", v1_val); salvar("v1_test", v1_test)
+salvar("v1_train_sel", v1_train)
 
 print(f"\nArrays .npy salvos em {npy_dir}/")
 print(f"  fase 1 : X_train_sel {X_train.shape} | X_val_sel {X_val.shape}")

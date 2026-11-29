@@ -230,6 +230,13 @@ def main():
         print(rep)
         print(f"Inferência: {inf_ms:.4f} ms/amostra | Tamanho: {tam_kb:.2f} KB")
 
+        # Para onde vão L e R (e quem é confundido com eles): matriz 8 classes
+        cm8 = confusion_matrix(y_true, y_pred, labels=list(range(len(class_names))))
+        print("\nMatriz de confusão 8 classes (linhas = verdadeiro, colunas = previsto):")
+        print("      " + "".join(f"{c:>7}" for c in class_names))
+        for i, c in enumerate(class_names):
+            print(f"  {c:<4}" + "".join(f"{v:>7}" for v in cm8[i]))
+
         # Avaliação no padrão AAMI (previsões das 8 classes reagrupadas)
         nomes = np.array(class_names)
         res_aami = avaliar_aami(nomes[np.asarray(y_true)], nomes[np.asarray(y_pred)], r_test)

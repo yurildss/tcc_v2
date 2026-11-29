@@ -6,7 +6,7 @@
 # =============================================================================
 import os
 
-# Nomes das 49 features na ordem exata de src/features/extract.py
+# Nomes das 60 features na ordem exata de src/features/extract.py
 FEATURE_NAMES = [
     # Bloco 1 — RR Intervals [0-4]
     "RR_pre / RR mediano do paciente",
@@ -69,9 +69,21 @@ FEATURE_NAMES = [
     "RR_pre / RR local",
     "RR_post / RR local",
     "RR local / RR mediano do paciente",
+    # Bloco 13 — 2a derivacao (V1) [49-59]; sem V1: mediana do treino
+    "V1: largura QRS (s)",
+    "Largura QRS combinada MLII+V1 (s)",
+    "Maior largura QRS entre MLII e V1 (s)",
+    "V1: area do QRS / amp_ref_1",
+    "V1: maior deflexao positiva / amp_ref_1",
+    "V1: maior deflexao negativa / amp_ref_1",
+    "V1: no de picos positivos no QRS (rSR')",
+    "V1: posicao do maior pico positivo (0-1)",
+    "V1: area dos ultimos 40 ms / amp_ref_1",
+    "V1: fracao da energia na 2a metade do QRS",
+    "V1: fracao do QRS abaixo da linha de base",
 ]
 
-assert len(FEATURE_NAMES) == 49
+assert len(FEATURE_NAMES) == 60
 
 
 def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/scaler.h"):

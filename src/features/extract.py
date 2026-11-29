@@ -26,6 +26,7 @@ def kurtosis(x):
     v = _scipy_kurtosis(x)
     return float(v) if np.isfinite(v) else 0.0
 from scipy.fft import rfft, rfftfreq
+from scipy.signal import find_peaks
 
 FS = 360  # frequência de amostragem em Hz
 
@@ -46,7 +47,9 @@ import re
 STATS_FILE = os.environ.get("RECORD_STATS_FILE", "data/processed/record_stats.json")
 _REC_PAT   = re.compile(r"_(\d{3})_labeled\.csv$|_src(\d{3})\.csv$")
 _stats_cache = None
-N_FEATURES = 49
+N_FEATURES    = 60
+IDX_V1        = 49    # [49-59]: features da 2ª derivação (V1)
+N_FEATURES_V1 = N_FEATURES - IDX_V1
 _AMP_MIN = 1e-3   # mV — proteção contra divisão por zero
 
 
@@ -73,6 +76,10 @@ def load_signal_with_structure(file_path):
     # RR local gravado pelo prepare.py (NaN se o arquivo for antigo ou se o
     # batimento for o 1º do registro)
     rr_local = float(df['rr_local'].iloc[0]) if 'rr_local' in df.columns else float('nan')
+    # 2ª derivação: V1 quando o registro tem V1; NaN (ou coluna ausente) se não
+    v1 = df['channel_1'].values.astype(np.float32) if 'channel_1' in df.columns else None
+    if v1 is not None and not np.isfinite(v1).all():
+        v1 = None
 
     peak_indices = np.where(types != 'NC')[0]
 
@@ -91,6 +98,7 @@ def load_signal_with_structure(file_path):
         'p_next':    p_next,
         'record':    record_from_filename(file_path),
         'rr_local':  rr_local,
+        'v1':        v1,
     }
 
 
@@ -257,11 +265,78 @@ def extract_features(signal_data, fs=FS):
     features.append(rr_post / rr_loc)
     features.append(rr_loc  / RR_REF)
 
+    # [49-59] 2ª derivação (V1). Sem V1 no registro: NaN, preenchido depois
+    # com um valor neutro (mediana do treino) em src/models/pipeline_kan.py.
+    v1 = signal_data.get('v1')
+    if v1 is not None:
+        A1 = max(float(ref.get('amp_ref_1', np.ptp(v1))), _AMP_MIN)
+        features += features_v1(v1, p_prev, p_central, p_next,
+                                qrs_start, qrs_end, A1, fs)
+    else:
+        features += [float('nan')] * N_FEATURES_V1
+
     assert len(features) == N_FEATURES, f"Esperado {N_FEATURES} features, obtido {len(features)}"
-    nao_finitas = [i for i, v in enumerate(features) if not np.isfinite(v)]
+    nao_finitas = [i for i, v in enumerate(features) if not np.isfinite(v)
+                   and not (v1 is None and i >= IDX_V1)]
     if nao_finitas:
         raise ValueError(f"Features não finitas nos índices {nao_finitas}")
     return features
+
+
+V1_TERMINAL_S = 0.040   # parte final do QRS (R' do bloqueio direito, S do esquerdo)
+V1_SUSTENT_S  = 0.016   # em V1 o QRS é multifásico (r-S-R'): nas trocas de sinal o
+                        # desvio passa perto de zero; 8 ms (o do MLII) cortava o r inicial
+
+
+def features_v1(v1, p_prev, p_central, p_next, qrs_start0, qrs_end0, A1, fs=FS):
+    """11 features do QRS em V1, a derivação clássica do bloqueio de ramo.
+
+    Bloqueio de ramo direito (R): QRS largo com rSR' (R terminal positivo,
+    "orelha de coelho"). Bloqueio de ramo esquerdo (L): QS ou rS largo,
+    predominantemente negativo. Amplitudes relativas a amp_ref_1 (V1 típico
+    do paciente). A largura combinada usa o início mais cedo e o fim mais
+    tarde entre MLII e V1, como na medição clínica com várias derivações.
+    """
+    base = linha_de_base(v1, p_prev, p_central, p_next, fs)
+    s1, e1, _ = delimitar_qrs(v1, base, p_prev, p_central, p_next, fs, sustent_s=V1_SUSTENT_S)
+    q = (np.asarray(v1[s1:e1 + 1], dtype=np.float64) - base) / A1
+    m = len(q)
+
+    w1 = float(m) / fs
+    w0 = float(qrs_end0 - qrs_start0 + 1) / fs
+    wc = float(max(qrs_end0, e1) - min(qrs_start0, s1) + 1) / fs
+
+    r_max = max(float(q.max()), 0.0)          # maior onda positiva (R ou R')
+    s_max = max(float(-q.min()), 0.0)         # maior onda negativa (Q/S)
+    ptp   = r_max + s_max
+
+    # picos positivos dentro do QRS: 2 ou mais sugere rSR'
+    if ptp > 0 and m >= 3:
+        picos, _ = find_peaks(q, height=0.10 * ptp, prominence=0.10 * ptp,
+                              distance=max(1, int(0.008 * fs)))
+        n_picos = float(len(picos))
+    else:
+        n_picos = 0.0
+    pos_r = float(np.argmax(q)) / max(m - 1, 1) if r_max > 0 else 0.0
+
+    t0 = max(0, m - int(V1_TERMINAL_S * fs))
+    area_terminal = float(np.sum(q[t0:])) / fs
+    abs_q = np.abs(q)
+    frac_2a_metade = float(np.sum(abs_q[m // 2:])) / (float(np.sum(abs_q)) + 1e-9)
+
+    return [
+        w1,                         # [49] largura do QRS em V1 (s)
+        wc,                         # [50] largura combinada MLII+V1 (s)
+        max(w0, w1),                # [51] maior largura entre as duas (s)
+        float(np.sum(q)) / fs,      # [52] área do QRS em V1 (polaridade)
+        r_max,                      # [53] maior deflexão positiva / amp_ref_1
+        s_max,                      # [54] maior deflexão negativa / amp_ref_1
+        n_picos,                    # [55] nº de picos positivos no QRS (rSR')
+        pos_r,                      # [56] posição do maior pico positivo (0-1)
+        area_terminal,              # [57] área dos últimos 40 ms (R' > 0, S < 0)
+        frac_2a_metade,             # [58] fração da energia na 2ª metade do QRS
+        float(np.mean(q < 0)),      # [59] fração do QRS abaixo da linha de base
+    ]
 
 
 def linha_de_base(sig, p_prev, p_central, p_next, fs=FS):
@@ -280,7 +355,7 @@ QRS_LIMIAR    = 0.15    # fim do QRS: desvio < 15% do desvio do pico...
 QRS_SUSTENT_S = 0.008   # ...por pelo menos 8 ms seguidos (ignora entalhes)
 
 
-def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS):
+def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS, sustent_s=QRS_SUSTENT_S):
     """Início, fim e pico do QRS (índices em sig), sem depender da polaridade.
 
     Usa o desvio d = |sig - baseline|. O pico é o maior desvio perto da
@@ -301,7 +376,7 @@ def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS):
     k0, k1 = max(0, c - w), min(len(d) - 1, c + w)
     pk = k0 + int(np.argmax(d[k0:k1 + 1]))
     limiar = QRS_LIMIAR * d[pk]
-    sustent = max(2, int(round(QRS_SUSTENT_S * fs)))
+    sustent = max(2, int(round(sustent_s * fs)))
 
     def andar(passo):
         ultimo_acima, abaixo, i = pk, 0, pk
