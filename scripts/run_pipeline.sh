@@ -43,7 +43,10 @@ export EXTRA_DB="${EXTRA_DB-svdb}"
 export HARMONIZAR_BANDA="${HARMONIZAR_BANDA:-0}"
 export FRAC_EXTRA="${FRAC_EXTRA:-0.5}"
 export SVDB_MAX_N="${SVDB_MAX_N:-500}"
-echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N}"
+# SO_FIGURAS_V1=1 -> roda só ingest + prepare + figuras de V1 e para (~25 min).
+#   Para diagnóstico de dados, sem treinar nada. Volte para 0 no run seguinte.
+export SO_FIGURAS_V1="${SO_FIGURAS_V1:-1}"
+echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N} SO_FIGURAS_V1=${SO_FIGURAS_V1}"
 
 echo "1/7 - Ingest raw data"
 python3 scripts/wrap_ingest.py
@@ -52,6 +55,17 @@ tempo "ingest"
 echo "2/7 - Prepare: cortar batimentos"
 python3 scripts/wrap_prepare.py
 tempo "prepare"
+
+if [ "${SO_FIGURAS_V1}" = "1" ]; then
+    echo "2.5/7 - Figuras de V1 (SO_FIGURAS_V1=1: o pipeline para aqui)"
+    python3 -m src.analysis.plot_v1
+    tempo "figuras V1"
+    echo "Pipeline interrompido de propósito (SO_FIGURAS_V1=1) em $(( (SECONDS - INICIO_TOTAL) / 60 )) min."
+    echo
+    echo "Resultados acima referem-se a:"
+    descrever_experimento
+    exit 0
+fi
 
 echo "3/7 - Split inter-paciente (antes do augmentation)"
 python3 scripts/wrap_split.py
@@ -73,6 +87,7 @@ echo "5.5/7 - Diagnóstico das features de QRS, RR e V1"
 python3 -m src.analysis.diag_qrs
 python3 -m src.analysis.plot_qrs
 python3 -m src.analysis.diag_v1
+python3 -m src.analysis.plot_v1
 tempo "diagnóstico"
 
 echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
