@@ -33,11 +33,13 @@ def annotate_records(data_folder="data/raw/mitbih", output_folder="data/raw/mit-
     os.makedirs(output_folder, exist_ok=True)
     records = [os.path.splitext(f)[0] for f in os.listdir(data_folder) if f.endswith(".dat")]
     records = sorted(set(records))
+    derivacoes = {}
 
     for rec_name in records:
         print(f"Processando registro {rec_name}...")
         record = wfdb.rdrecord(os.path.join(data_folder, rec_name))
         signal = record.p_signal
+        derivacoes[rec_name] = list(record.sig_name)
         annotation = wfdb.rdann(os.path.join(data_folder, rec_name), 'atr')
 
         df = pd.DataFrame(signal, columns=[f"channel_{i}" for i in range(signal.shape[1])])
@@ -52,7 +54,38 @@ def annotate_records(data_folder="data/raw/mitbih", output_folder="data/raw/mit-
         df.to_csv(output_csv, index=False)
         print(f"{rec_name}_labeled.csv criado!")
 
+    registrar_derivacoes(derivacoes)
     return output_folder
+
+
+# Pacientes com bloqueio de ramo (L e R) no split DS1/DS2; ver contexto L/R.
+REGISTROS_LR = ["109", "207", "111", "214", "118", "124", "212", "231", "232"]
+LEADS_JSON   = "data/raw/record_leads.json"
+
+
+def registrar_derivacoes(derivacoes, output_json=LEADS_JSON):
+    """Grava e imprime qual derivação é cada canal (record.sig_name).
+
+    O CSV guarda os canais como channel_0/channel_1, sem o nome da derivação.
+    Em alguns registros o canal 0 não é MLII, e o canal 1 nem sempre é V1.
+    """
+    os.makedirs(os.path.dirname(output_json) or ".", exist_ok=True)
+    with open(output_json, "w", encoding="utf-8") as f:
+        json.dump(derivacoes, f, indent=1, sort_keys=True)
+
+    print("\n=== DERIVAÇÕES POR REGISTRO (channel_0, channel_1) ===")
+    combos = {}
+    for rec, nomes in sorted(derivacoes.items()):
+        combos.setdefault(tuple(nomes), []).append(rec)
+    for nomes, recs in sorted(combos.items(), key=lambda kv: -len(kv[1])):
+        print(f"  {' / '.join(nomes):<12} {len(recs):2d} registros: {' '.join(recs)}")
+    fora = [r for r, n in sorted(derivacoes.items()) if not n or n[0] != "MLII"]
+    print(f"  channel_0 diferente de MLII: {' '.join(fora) if fora else 'nenhum'}")
+    print("  Pacientes de L e R:")
+    for rec in REGISTROS_LR:
+        if rec in derivacoes:
+            print(f"    {rec}: {' / '.join(derivacoes[rec])}")
+    print(f"  Salvo em {output_json}\n")
 
 
 def concat_records(csv_folder="data/raw/mit-bih-arrhythmia-database-1.0.0", output_csv="data/raw/mitbih_all_records.csv"):
