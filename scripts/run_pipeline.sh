@@ -45,7 +45,7 @@ export FRAC_EXTRA="${FRAC_EXTRA:-0.5}"
 export SVDB_MAX_N="${SVDB_MAX_N:-500}"
 # SO_FIGURAS_V1=1 -> roda só ingest + prepare + figuras de V1 e para (~25 min).
 #   Para diagnóstico de dados, sem treinar nada. Volte para 0 no run seguinte.
-export SO_FIGURAS_V1="${SO_FIGURAS_V1:-1}"
+export SO_FIGURAS_V1="${SO_FIGURAS_V1:-0}"
 echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N} SO_FIGURAS_V1=${SO_FIGURAS_V1}"
 
 echo "1/7 - Ingest raw data"
@@ -88,6 +88,7 @@ python3 -m src.analysis.diag_qrs
 python3 -m src.analysis.plot_qrs
 python3 -m src.analysis.diag_v1
 python3 -m src.analysis.plot_v1
+python3 -m src.analysis.lopo_lr
 tempo "diagnóstico"
 
 echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"

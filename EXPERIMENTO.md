@@ -10,25 +10,29 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 ## Run atual
 
 **Branch:** lr-bloqueio-ramo
-**Título:** Figuras de V1 (só diagnóstico, SO_FIGURAS_V1=1)
+**Título:** Revisão do código: diagnóstico leave-one-patient-out de L/R
 
-**Objetivo:** ver se o 118 (quase todo o R do treino) tem o padrão de
-bloqueio de ramo direito em V1. No run anterior ele deu área terminal
-negativa (-4,2) e QRS 75% negativo, ao contrário do 207 do treino (+24,2) e
-dos R do teste (212, 231, 232). Morfologia do paciente ou erro de medição?
+**Objetivo:** testar a principal suspeita da revisão sem usar o teste: as
+features relativas ao paciente (RR / rr_ref, amplitudes, FFT e wavelet /
+amp_ref...) fazem o batimento dominante de um paciente parecer N. No log,
+falham justamente as classes que dominam o próprio paciente (L, R, B e o S
+do 232); as ectópicas isoladas (V, S dos outros, F do 213) funcionam.
 
 **O que muda em relação ao run anterior:**
-- novo src/analysis/plot_v1.py: batimento mediano por paciente em MLII e V1
-  (R: 118, 207, 212, 231, 232 e N do 212/231; L: 109, 207, 111, 214 e N do
-  101/106), 4 batimentos individuais por caso e tabela com amplitudes,
-  ordem das ondas e correlação com o 207 do treino (direta e invertida).
-- SO_FIGURAS_V1=1 no run_pipeline.sh: roda só ingest + prepare + figuras e
-  para (~25 min). Nenhum modelo é treinado. Voltar para 0 no próximo run.
+- src/analysis/lopo_lr.py: deixa 109, 207, 118 e 124 de fora um por vez,
+  treina XGBoost com o resto e mede o recall de L/R do paciente de fora com
+  3 conjuntos de features (todas, absolutas, relativas ao paciente).
+- benchmark: CNN1D/LSTM guardavam a referência do state_dict (o "melhor"
+  era sempre a última época); agora copiam. RandomForest com random_state.
+  KAN e XGBoost não mudam.
+- SO_FIGURAS_V1 volta a 0 (pipeline completo); as figuras de V1 também
+  saem na etapa 5.5.
 
-**O que olhar no log e na saída:**
-- tabela "V1 — BATIMENTO MEDIANO POR PACIENTE": 118 × 207 (corr direta e
-  invertida; ordem das ondas; R e S em mV).
-- benchmark_resultados/diag_v1/v1_modelos_R.png e v1_118_R.png.
+**O que olhar no log:**
+- "LEAVE-ONE-PATIENT-OUT": recall de L/R com "todas" × "absolutas" ×
+  "relativas". Absolutas bem acima de todas => a normalização esconde L/R.
+- tabela e figuras de V1 (118 × 207).
+- KAN e XGBoost devem repetir o run de V1 (mesma entrada); CNN/LSTM/RF mudam.
 
 ## Histórico
 

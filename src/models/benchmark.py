@@ -142,7 +142,9 @@ def train_pytorch_model(model, X_train, y_train, X_val, y_val, model_name, epoch
             vloss = vloss_total / n_batches_val
             if vloss < best_loss:
                 best_loss = vloss
-                best_state = model.state_dict()
+                # state_dict() devolve referências aos pesos, que continuam
+                # mudando nas épocas seguintes: sem a cópia, "best" era a última época
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
                 
         if (epoch+1) % 10 == 0 or epoch == 0:
             print(f"Epoch {epoch+1:02d}/{epochs} | Train Loss: {total_loss/len(train_loader):.4f} | Val Loss: {vloss:.4f}")
@@ -309,7 +311,7 @@ def main():
     # --- 4.3 Random Forest ---
     print("\n[RandomForest] A treinar...")
     rf_path = os.path.join(OUTPUT_DIR, "random_forest.pkl")
-    rf = RandomForestClassifier(n_estimators=100, max_depth=10, n_jobs=-1)
+    rf = RandomForestClassifier(n_estimators=100, max_depth=10, n_jobs=-1, random_state=42)
     rf.fit(X_train, y_train)
     joblib.dump(rf, rf_path)
 
