@@ -9,29 +9,42 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (commit sobre c999743)
-**Título:** Corte das caudas das features para a grade do KAN
+**Branch:** correcoes-consolidadas (commit sobre 6987e3b)
+**Título:** Escores de Huang do treino fora da amostra + corte das caudas desligado
 
-**Objetivo:** o KAN não aproveita os escores de Huang que o XGBoost usou
-(R 7,3% contra 57,6%). A grade das splines fica nos quantis do treino mas vai
-até o mínimo e o máximo; com grid 5, o último intervalo cobre do percentil 80
-ao maior valor. Um extremo estica esse intervalo e a cauda (onde estão os R e
-os L nesses escores) cai num trecho só.
+**Objetivo:** corrigir um erro do patch c999743. O projetor de Huang era
+ajustado nos batimentos de treino e os escores desses mesmos batimentos
+vinham dele (dentro da amostra): no treino o escore fica otimista, no teste
+não. O classificador aprende limiares que o teste não alcança. Era a
+explicação mais provável para o KAN achar só 7-9% dos R (XGBoost 57-59%).
 
-**O que muda em relação ao run anterior (c999743):**
-- Depois do StandardScaler, cada feature é cortada nos percentis 0,5 e 99,5
-  do treino da fase (fase 1: 20 pacientes; final: 24). Validação e teste
-  usam os limites do treino. CORTE_PCT=0 desliga.
-- Log novo "Caudas no treino escalonado": as 10 features em que o extremo
-  mais estica a ponta da grade.
-- scaler.h ganha SCALER_CLIP_LO/HI (no ESP32: clamp depois da padronização).
+**O que muda em relação ao run anterior (6987e3b):**
+- Cada paciente de treino recebe os escores de um projetor ajustado SEM ele
+  (5 grupos de pacientes; 109, 118, 124 e 207 em grupos separados, para o
+  complemento ter L e R). Sintéticos vão com o paciente de origem.
+  Validação e teste continuam com o projetor de todos (o mesmo do ESP32).
+- Log novo: mediana de cada escore por classe no treino dentro da amostra,
+  fora da amostra e no teste.
+- Corte das caudas DESLIGADO por padrão (CORTE_PCT=0): não era o problema.
+  O log de caudas continua.
+- Comparação limpa com c999743 (KAN 71,4%): a única mudança em relação a
+  ele são os escores fora da amostra.
 
 **O que olhar no log:**
-- "Caudas no treino escalonado": se os escores de Huang [63-65] aparecem.
-- KAN: L e R nas 8 classes; AAMI contra 92,4% / 71,4%.
-- XGBoost e RF devem ficar praticamente iguais (80,7% e 80,2%).
+- "mediana por classe": R no N×R e L no N×L, treino (dentro) × (fora) × teste.
+- KAN: R e L nas 8 classes; AAMI contra 92,4% / 71,4% (c999743).
+- Configuração escolhida na fase 1 e alarmes falsos de F.
 
 ## Histórico
+
+- **Corte das caudas (percentis 0,5/99,5)** — commit 6987e3b. Hipótese
+  errada: os escores de Huang não estavam entre as caudas longas (as maiores:
+  wavelet lv4 16,6x, variância da P 12,8x, wavelet approx 11,2x; 31 de 66
+  features acima de 1x). Fase 1 escolheu grid 3 (11 épocas; "sem pesos de FN"
+  81,3% e grid 3 79,4% na validação, desempate pelo menor). KAN AAMI 88,4% /
+  65,4%: S 81,3/46,2 (232: 81,1%); V 92,7/93,2; F 79,4/9,0 (3.112 falsos F:
+  233 873, 214 540, 105 472). 8 classes: L 0,1%, R 8,6%. XGBoost 94,3 / 81,5
+  (R 59,4%); RF 94,3 / 80,5. 132 min.
 
 - **Correções consolidadas (66 features)** — commit c999743. KAN (sem pesos
   de FN, 32-16, grid 5, 17 épocas): AAMI 92,4% / 71,4% (antes 60,7%);

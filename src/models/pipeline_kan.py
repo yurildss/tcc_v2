@@ -131,17 +131,64 @@ def ajustar_huang(J, y, r, nome):
           f"L {proj.n_fit['L']}, R {proj.n_fit['R']} batimentos originais com canal 1")
     return proj
 
+# ---- Escores do TREINO fora da amostra (empilhamento sem vazamento). O
+#      projetor é ajustado nos batimentos de treino; se os escores desses
+#      mesmos batimentos vierem dele, ficam otimistas (o LDA e o SVM já viram
+#      aqueles batimentos) e o classificador aprende limiares que validação e
+#      teste, vindos de pacientes que o projetor não viu, não alcançam. Aqui
+#      cada paciente de treino recebe o escore de um projetor ajustado SEM
+#      ele (grupos de pacientes); os sintéticos vão junto com o paciente de
+#      origem. Validação e teste continuam com o projetor de todos os
+#      pacientes de treino da fase, que é também o que vai para o ESP32.
+N_GRUPOS_HUANG = 5
+
+
+def escores_fora_da_amostra(J, y, r, proj_todos, nome):
+    orig = np.array([not str(x).endswith("_aug") for x in r])
+    pac  = np.array([str(x).split("_")[0] for x in r])
+    # pacientes de L/R primeiro, um por grupo, para que o complemento de cada
+    # grupo ainda tenha L e R; os demais em rodízio
+    lr = sorted(set(pac[orig & np.isin(y, ["L", "R"])]))
+    resto = sorted(set(pac) - set(lr))
+    grupo = {p: i % N_GRUPOS_HUANG for i, p in enumerate(lr + resto)}
+    g = np.array([grupo[p] for p in pac])
+    out = np.full((len(J), 3), np.nan)
+    for k in range(N_GRUPOS_HUANG):
+        dentro = g == k
+        fora = orig & ~dentro
+        if not all(np.any(fora & (y == c) & np.isfinite(J).all(axis=1)) for c in "NLR"):
+            print(f"  [aviso] grupo {k}: sem N, L ou R fora dele; usa o projetor de todos")
+            out[dentro] = proj_todos.escores(J[dentro])
+            continue
+        proj_k = ProjetorHuang().fit(J[fora], y[fora], pac[fora])
+        out[dentro] = proj_k.escores(J[dentro])
+    pac_lr = ", ".join(f"{p}→{grupo[p]}" for p in lr)
+    print(f"  {nome}: escores do treino fora da amostra em {N_GRUPOS_HUANG} grupos de pacientes "
+          f"(L/R: {pac_lr})")
+    return out
+
+
+def relatar_escores(S_in, S_oof, y_tr, S_te, y_te):
+    """Mediana por classe: treino dentro da amostra × fora da amostra × teste."""
+    print("  mediana por classe        treino (dentro)        treino (fora)          teste")
+    for j, nome_c in enumerate(NOMES_HUANG):
+        def med(S, yy):
+            return " ".join(f"{c}{np.nanmedian(S[yy == c, j]):+7.2f}" for c in ("N", "L", "R"))
+        print(f"  {nome_c:<26}{med(S_in, y_tr)} | {med(S_oof, y_tr)} | {med(S_te, y_te)}")
+
+
 print("\nEscores de Huang (N×L, N×R, L×R):")
 huang_sel  = ajustar_huang(J_train, y_train, r_train, "fase 1, 20 pacientes")
 huang_full = ajustar_huang(J_full,  y_full,  r_full,  "fase 2, 24 pacientes")
+S_train = escores_fora_da_amostra(J_train, y_train, r_train, huang_sel,  "fase 1")
+S_full  = escores_fora_da_amostra(J_full,  y_full,  r_full,  huang_full, "fase 2")
+S_test  = huang_full.escores(J_test)
+relatar_escores(huang_full.escores(J_full), S_full, y_full, S_test, y_test)
 X_val_h1   = np.hstack([X_val, huang_sel.escores(J_val)])      # validação da fase 1
-X_train    = np.hstack([X_train, huang_sel.escores(J_train)])
-X_full     = np.hstack([X_full,  huang_full.escores(J_full)])
+X_train    = np.hstack([X_train, S_train])
+X_full     = np.hstack([X_full,  S_full])
 X_val      = np.hstack([X_val,   huang_full.escores(J_val)])
-X_test     = np.hstack([X_test,  huang_full.escores(J_test)])
-for nome_c, k in zip(NOMES_HUANG, range(N_EXTRAIDAS, N_FEATURES)):
-    por = "  ".join(f"{c} {np.nanmedian(X_test[y_test == c, k]):+.1f}" for c in ("N", "L", "R"))
-    print(f"  {nome_c:<26}: mediana no teste por classe  {por}")
+X_test     = np.hstack([X_test,  S_test])
 print(f"  sem canal 1 (escores = mediana do treino): treino {np.mean(~np.isfinite(X_full[:, -1])):.1%}"
       f" | teste {np.mean(~np.isfinite(X_test[:, -1])):.1%}")
 os.makedirs("firmware/generated_headers", exist_ok=True)
@@ -188,8 +235,11 @@ salvar = lambda nome, arr: np.save(os.path.join(npy_dir, f"{nome}.npy"), arr)
 #      Huang) cai num trecho só, sem resolução. No run c999743 o XGBoost achou
 #      57,6% dos R com esses escores e o KAN 7,3%. Árvores não mudam com o
 #      corte; no ESP32 são 2 comparações por feature (SCALER_CLIP_* no scaler.h).
-#      CORTE_PCT=0 desliga.
-CORTE_PCT = float(os.environ.get("CORTE_PCT", "0.5"))
+#      Run 6987e3b: os escores de Huang NÃO estavam entre as features de cauda
+#      longa (as maiores são energias de wavelet e variâncias), L/R não
+#      melhoraram e o KAN caiu (71,4 -> 65,4%, com outra configuração
+#      escolhida). Por isso fica DESLIGADO por padrão; CORTE_PCT=0.5 liga.
+CORTE_PCT = float(os.environ.get("CORTE_PCT", "0"))
 
 
 def limites_corte(Xs):
