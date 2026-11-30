@@ -180,18 +180,64 @@ npy_dir = DATASET_ROOT
 os.makedirs(npy_dir, exist_ok=True)
 salvar = lambda nome, arr: np.save(os.path.join(npy_dir, f"{nome}.npy"), arr)
 
+# ---- Corte das caudas depois do StandardScaler (percentis 0,5 e 99,5 do
+#      TREINO de cada fase). A grade das splines do KAN é posta nos quantis do
+#      treino, mas sempre vai até o mínimo e o máximo: com grid 5, o último
+#      intervalo cobre do percentil 80 ao maior valor. Um valor extremo estica
+#      esse intervalo e tudo o que fica na cauda (ex.: os R nos escores de
+#      Huang) cai num trecho só, sem resolução. No run c999743 o XGBoost achou
+#      57,6% dos R com esses escores e o KAN 7,3%. Árvores não mudam com o
+#      corte; no ESP32 são 2 comparações por feature (SCALER_CLIP_* no scaler.h).
+#      CORTE_PCT=0 desliga.
+CORTE_PCT = float(os.environ.get("CORTE_PCT", "0.5"))
+
+
+def limites_corte(Xs):
+    if CORTE_PCT <= 0:
+        return None
+    return (np.percentile(Xs, CORTE_PCT, axis=0).astype(np.float64),
+            np.percentile(Xs, 100 - CORTE_PCT, axis=0).astype(np.float64))
+
+
+def cortar(Xs, lim):
+    return Xs if lim is None else np.clip(Xs, lim[0], lim[1])
+
+
+def relatar_caudas(Xs):
+    """Quanto o valor extremo estica o intervalo da ponta da grade, por feature:
+    (max - p99,5) / (p99,5 - p0,5), e o mesmo para o mínimo."""
+    from src.export.generate_scaler_h import FEATURE_NAMES
+    p_lo, p_hi = np.percentile(Xs, 0.5, axis=0), np.percentile(Xs, 99.5, axis=0)
+    miolo = np.maximum(p_hi - p_lo, 1e-9)
+    est = np.maximum(Xs.max(0) - p_hi, p_lo - Xs.min(0)) / miolo
+    ordem = np.argsort(-est)
+    print(f"\nCaudas no treino escalonado (extremo além do percentil 0,5/99,5, em múltiplos "
+          f"da faixa central): {int(np.sum(est > 1))} de {len(est)} features passam de 1x")
+    for k in ordem[:10]:
+        print(f"  [{k:2d}] {FEATURE_NAMES[k]:<44} {est[k]:7.1f}x  (min {Xs[:, k].min():8.1f} | "
+              f"p0,5 {p_lo[k]:6.2f} | p99,5 {p_hi[k]:6.2f} | max {Xs[:, k].max():8.1f})")
+    print(f"  corte aplicado: {'percentis %.1f e %.1f do treino' % (CORTE_PCT, 100 - CORTE_PCT) if CORTE_PCT > 0 else 'nenhum (CORTE_PCT=0)'}")
+
+
 # ---- FASE 1 (escolha da configuração): StandardScaler ajustado só nos 20
 #      pacientes de treino; a validação é escalonada com ele.
 scaler_sel = StandardScaler().fit(X_train_p1)
-salvar("X_train_sel", scaler_sel.transform(X_train_p1)); salvar("y_train_sel", enc(y_train))
-salvar("X_val_sel",   scaler_sel.transform(X_val_p1));   salvar("y_val_sel",   enc(y_val))
+Xs_train_sel = scaler_sel.transform(X_train_p1)
+lim_sel = limites_corte(Xs_train_sel)
+salvar("X_train_sel", cortar(Xs_train_sel, lim_sel));                  salvar("y_train_sel", enc(y_train))
+salvar("X_val_sel",   cortar(scaler_sel.transform(X_val_p1), lim_sel)); salvar("y_val_sel",   enc(y_val))
 
 # ---- FINAL (treino com 24 pacientes, benchmark, teste e ESP32): scaler
 #      ajustado nos 24 pacientes. É este scaler.pkl que vai para o firmware.
 scaler = StandardScaler().fit(X_full)
 X_train_scaled = scaler.transform(X_full)
-X_val_scaled   = scaler.transform(X_val)
-X_test_scaled  = scaler.transform(X_test)
+relatar_caudas(X_train_scaled)
+lim_full = limites_corte(X_train_scaled)
+X_train_scaled = cortar(X_train_scaled, lim_full)
+X_val_scaled   = cortar(scaler.transform(X_val),  lim_full)
+X_test_scaled  = cortar(scaler.transform(X_test), lim_full)
+if lim_full is not None:      # vão para o scaler.h junto com média e desvio
+    scaler.clip_lo_, scaler.clip_hi_ = lim_full
 y_train_enc, y_val_enc, y_test_enc = enc(y_full), enc(y_val), enc(y_test)
 
 os.makedirs("firmware/generated_headers", exist_ok=True)

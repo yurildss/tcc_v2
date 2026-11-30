@@ -121,7 +121,16 @@ def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/s
     lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(means, FEATURE_NAMES))]
     lines += ["};", "", "const float SCALER_STD[] = {"]
     lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(stds, FEATURE_NAMES))]
-    lines += ["};", "", "#endif // SCALER_H", ""]
+    lines += ["};", ""]
+    # Corte das caudas aplicado DEPOIS da padronização (pipeline_kan.py):
+    # x = clamp((x - MEAN) / STD, CLIP_LO, CLIP_HI)
+    if hasattr(scaler, "clip_lo_"):
+        lines += ["#define SCALER_TEM_CLIP 1", "const float SCALER_CLIP_LO[] = {"]
+        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_lo_, FEATURE_NAMES))]
+        lines += ["};", "", "const float SCALER_CLIP_HI[] = {"]
+        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_hi_, FEATURE_NAMES))]
+        lines += ["};", ""]
+    lines += ["#endif // SCALER_H", ""]
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:

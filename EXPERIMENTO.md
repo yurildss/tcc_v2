@@ -9,45 +9,37 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (a partir da lr-bloqueio-ramo, commit 08b37e9)
-**Título:** Todas as correções conhecidas num run só (66 features)
+**Branch:** correcoes-consolidadas (commit sobre c999743)
+**Título:** Corte das caudas das features para a grade do KAN
 
-**Objetivo:** juntar numa branch todos os defeitos de implementação achados
-na revisão e nos últimos runs, mais as features que a literatura e os dados
-indicam. Foco: AAMI (S e F) e, nas 8 classes, L e R.
+**Objetivo:** o KAN não aproveita os escores de Huang que o XGBoost usou
+(R 7,3% contra 57,6%). A grade das splines fica nos quantis do treino mas vai
+até o mínimo e o máximo; com grid 5, o último intervalo cobre do percentil 80
+ao maior valor. Um extremo estica esse intervalo e a cauda (onde estão os R e
+os L nesses escores) cai num trecho só.
 
-**O que muda em relação ao run anterior (08b37e9):**
-- RR relativo pela MÉDIA, não pela mediana [0-1] e [46-48] (paciente e
-  local). No 232 (~80% A) a mediana é o RR do próprio A e o RR relativo dava
-  ~1. Escolha feita SÓ com o DS1 (validação cruzada por paciente, XGBoost,
-  cortes antigos): Se S 48,2 -> 54,8%, +P 37,7 -> 40,1%. Retirar o RR em
-  segundos ajudava o S do teste, mas não no DS1: fica (não escolher pelo teste).
-- Onda P [40-42]: a janela ia do pico anterior até o QRS e pegava a onda T
-  ("P presente" = 1 em 96%). Agora: 250 ms a 20 ms antes do início do QRS;
-  features = intervalo P -> QRS (s), amplitude da P, variância da janela.
-- Features duplicadas [43-44] (cópias exatas de 18 e 23) substituídas por:
-  largura do QRS pela inclinação em MLII e duração do S terminal em MLII.
-- V1 [60-62] (critérios AHA): tempo até o pico do R em V1, largura do QRS
-  em V1 pela inclinação e largura combinada MLII+V1 pela inclinação.
-- [63-65] escores lineares de Huang et al. (2014): N×L, N×R, L×R. Um
-  projetor por fase, ajustado só nos batimentos originais de treino; viram
-  uma matriz 3×401 (huang_proj.npz). A linha de base deles achou 88,5% dos
-  R do teste, contra 9% do KAN.
-- Augment: o "timeshift" só somava uma constante ao sample # (batimento
-  idêntico ao original em ~1/5 dos casos). Virou esticamento no tempo
-  (±6%, RR e morfologia). L passa a ter augmentation (3.947 -> 8.075).
-  O canal 1 de qualquer derivação recebe a mesma transformação.
-- huang_lr (diagnóstico): só A+B com RR em segundos (~3 min em vez de 14).
+**O que muda em relação ao run anterior (c999743):**
+- Depois do StandardScaler, cada feature é cortada nos percentis 0,5 e 99,5
+  do treino da fase (fase 1: 20 pacientes; final: 24). Validação e teste
+  usam os limites do treino. CORTE_PCT=0 desliga.
+- Log novo "Caudas no treino escalonado": as 10 features em que o extremo
+  mais estica a ponta da grade.
+- scaler.h ganha SCALER_CLIP_LO/HI (no ESP32: clamp depois da padronização).
 
 **O que olhar no log:**
-- KAN, AAMI sem marcapasso: S (232 e demais) e F (213), contra 91,7% /
-  60,7% do run anterior; nas 8 classes, L e R.
-- XGBoost: comparar com 94,1% / 72,6%.
-- "Escores de Huang": medianas por classe no teste (L alto no N×L, R alto
-  no N×R e no L×R).
-- Teste local (sintético) passou do prepare ao export com 66 features.
+- "Caudas no treino escalonado": se os escores de Huang [63-65] aparecem.
+- KAN: L e R nas 8 classes; AAMI contra 92,4% / 71,4%.
+- XGBoost e RF devem ficar praticamente iguais (80,7% e 80,2%).
 
 ## Histórico
+
+- **Correções consolidadas (66 features)** — commit c999743. KAN (sem pesos
+  de FN, 32-16, grid 5, 17 épocas): AAMI 92,4% / 71,4% (antes 60,7%);
+  S 66,7/55,0 (232: 10,0 -> 65,9%); V 93,1/86,1; F 79,4/26,7 (847 falsos F).
+  8 classes 75,6% / 44,6%; L 0,0%, R 7,3%. XGBoost 94,2% / 80,7% (S 86,7/53,4;
+  V 97,1/92,6; F 76,0/57,1); 8 classes R 57,6% (+P 94,3%), L 0,2%. RF 94,3 /
+  80,2. CNN1D 88,1 / 62,0 (232: 0,8%). Escores de Huang no teste (mediana):
+  N×L  N -90 | L +9 | R -220. 84 min.
 
 - **Linha de base de Huang et al. (2014) + KAN determinístico** — commit
   08b37e9. Huang A+B (RR em s), comitê no DS2: R Se 88,5% / +P 95,9%
