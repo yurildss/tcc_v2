@@ -41,6 +41,17 @@ def _carregar_extras():
 
 REGISTROS_EXTRA = _carregar_extras()
 
+# Derivação efetiva do channel_1 (prepare.py). Só o V1 entra no augmentation,
+# como antes: o canal 1 de outras derivações fica copiado sem transformação
+# (as features não o usam), e os sorteios do augment ficam iguais aos de antes.
+CANAL1_JSON = "data/processed/canal1_derivacao.json"
+if os.path.exists(CANAL1_JSON):
+    import json as _json
+    with open(CANAL1_JSON) as _f:
+        CANAL1 = _json.load(_f)
+else:
+    CANAL1 = {}
+
 
 def eh_extra(fname):
     return fname.rsplit('_', 2)[-2] in REGISTROS_EXTRA   # ..._<record>_labeled.csv
@@ -257,8 +268,9 @@ for cls in sorted(METAS.keys()):
         signal  = df_orig['channel_0'].values.astype(np.float32)
         samples = df_orig['sample #'].values.astype(np.int64)
         canais  = [signal]
-        # channel_1 entra só quando é V1 (sem NaN); senão continua NaN na cópia
-        if 'channel_1' in df_orig.columns:
+        # channel_1 entra só quando é V1 (e sem NaN); senão é copiado como está
+        rec_item = item['fname'].rsplit('_', 2)[-2]
+        if 'channel_1' in df_orig.columns and CANAL1.get(rec_item, "V1") == "V1":
             v1 = df_orig['channel_1'].values.astype(np.float32)
             if np.isfinite(v1).all():
                 canais.append(v1)

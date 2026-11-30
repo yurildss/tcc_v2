@@ -89,8 +89,12 @@ python3 -m src.analysis.plot_qrs
 python3 -m src.analysis.diag_v1
 python3 -m src.analysis.plot_v1
 python3 -m src.analysis.lopo_lr
+python3 -m src.analysis.huang_lr
 tempo "diagnóstico"
 
+# Reprodutibilidade do KAN (ver configurar_determinismo em src/models/kan_treino.py)
+export KAN_THREADS="${KAN_THREADS:-4}"
+export OMP_NUM_THREADS="${KAN_THREADS}" MKL_NUM_THREADS="${KAN_THREADS}" MKL_CBWR="${MKL_CBWR:-COMPATIBLE}"
 echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
 rm -f firmware/generated_headers/kan_config.json
 python3 -m src.models.selecao_kan

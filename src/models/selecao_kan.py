@@ -21,7 +21,7 @@ import torch
 
 from src.models.kan_config import CONFIG_PADRAO, salvar_config
 from src.models.kan_config import build_kan
-from src.models.kan_treino import treinar_kan, n_parametros
+from src.models.kan_treino import configurar_determinismo, treinar_kan, n_parametros
 
 SPLIT_DIR   = "data/processed/split"
 SAIDA       = "benchmark_resultados"
@@ -48,7 +48,7 @@ def carregar(nome):
 
 
 def main():
-    torch.set_num_threads(os.cpu_count() or 1)
+    configurar_determinismo()
     os.makedirs(SAIDA, exist_ok=True)
     class_names = list(joblib.load("firmware/generated_headers/encoder.pkl").classes_)
     X_tr, y_tr   = carregar("train_sel")

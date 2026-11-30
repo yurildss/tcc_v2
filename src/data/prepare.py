@@ -19,7 +19,8 @@
 # SAÍDA:
 #   data/processed/cut_beats/<classe>/<classe>_beat_<N>_<record>.csv
 #   Colunas: channel_0, channel_1, sample #, type, rr_local
-#   channel_0 = MLII; channel_1 = V1 quando o registro tem V1, senão NaN
+#   channel_0 = MLII; channel_1 = 2ª derivação do MIT-BIH (V1 na maioria;
+#   qual é cada uma fica em data/processed/canal1_derivacao.json). SVDB: NaN.
 #   (ver "SEGUNDA DERIVAÇÃO" abaixo; branch lr-bloqueio-ramo)
 #
 # =============================================================================
@@ -102,17 +103,21 @@ SVDB_MAX_N = int(os.environ.get("SVDB_MAX_N", "500"))
 # largo no esquerdo), e um aparelho real teria a 2ª derivação FIXA. Por isso:
 #   - registros com MLII no canal 1 (114: V5/MLII) têm os canais trocados,
 #     para o channel_0 ser MLII como nos demais;
-#   - o channel_1 só é mantido quando é V1; nos outros registros (V2, V4, V5
-#     e toda a SVDB) vira NaN, e as features de V1 recebem um valor neutro
-#     em src/models/pipeline_kan.py.
-LEADS_JSON = "data/raw/record_leads.json"
+#   - o channel_1 é mantido em todos os registros do MIT-BIH, seja qual for a
+#     derivação (a linha de base de Huang et al. 2014 usa a 2ª derivação
+#     como ela é). A derivação EFETIVA do channel_1 (depois da troca) vai para
+#     CANAL1_JSON; a extração e o augment só tratam como V1 o que é V1. Nos
+#     outros registros (V2, V4, V5) as features de V1 recebem um valor neutro
+#     em src/models/pipeline_kan.py, como antes. SVDB: channel_1 = NaN.
+LEADS_JSON  = "data/raw/record_leads.json"
+CANAL1_JSON = "data/processed/canal1_derivacao.json"
 with open(LEADS_JSON) as f:
     DERIVACOES = json.load(f)
 
 # nome no CSV ("100_labeled") -> registro ("100"); evita split em 80 mi de strings
 NOME_NO_CSV = {str(u).split('_')[0]: u for u in df['record'].unique()}
 rec_arr_full = df['record'].to_numpy()
-trocados, sem_v1 = [], []
+trocados, sem_v1, canal1 = [], [], {}
 for rec, nomes in sorted(DERIVACOES.items()):
     if len(nomes) < 2 or rec not in NOME_NO_CSV:
         continue
@@ -121,13 +126,17 @@ for rec, nomes in sorted(DERIVACOES.items()):
         df.loc[mask, ['channel_0', 'channel_1']] = df.loc[mask, ['channel_1', 'channel_0']].to_numpy()
         nomes = [nomes[1], nomes[0]]
         trocados.append(rec)
+    canal1[rec] = nomes[1]
     if nomes[1] != 'V1':
-        df.loc[mask, 'channel_1'] = np.nan
         sem_v1.append(f"{rec}({nomes[1]})")
 del rec_arr_full
+os.makedirs(os.path.dirname(CANAL1_JSON), exist_ok=True)
+with open(CANAL1_JSON, "w") as f:
+    json.dump(canal1, f, indent=1, sort_keys=True)
 print(f"Canais trocados (channel_0 passa a ser MLII): {' '.join(trocados) or 'nenhum'}")
-print(f"Sem V1 no canal 1 (channel_1 = NaN): {' '.join(sem_v1) or 'nenhum'}"
-      + (f" + {len(REGISTROS_EXTRA)} registros extras" if REGISTROS_EXTRA else ""))
+print(f"Canal 1 não é V1 (mantido; features de V1 neutras): {' '.join(sem_v1) or 'nenhum'}"
+      + (f" | SVDB sem canal 1: {len(REGISTROS_EXTRA)} registros" if REGISTROS_EXTRA else ""))
+print(f"Derivação efetiva do channel_1 salva em {CANAL1_JSON}")
 print()
 
 # Substitui a anotação "/" por "B" — o caractere "/" quebra caminhos
@@ -314,7 +323,7 @@ def salvar_segmento(seg, fpath, rr_local):
     central até a extração de features: o segmento só tem 3 picos e não
     permite calculá-lo lá. O augment copia o DataFrame inteiro e a preserva."""
     ch = seg['channel_0'].tolist()
-    c1 = seg['channel_1'].tolist()      # NaN (sem V1) é gravado como "nan"
+    c1 = seg['channel_1'].tolist()      # NaN (SVDB) é gravado como "nan"
     sm = seg['sample #'].tolist()
     tp = seg['type'].tolist()
     rl = repr(float(rr_local))

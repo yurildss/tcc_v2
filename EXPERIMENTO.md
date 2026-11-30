@@ -10,32 +10,50 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 ## Run atual
 
 **Branch:** lr-bloqueio-ramo
-**Título:** Revisão do código: diagnóstico leave-one-patient-out de L/R
+**Título:** Linha de base de Huang et al. (2014) para N/L/R + KAN determinístico
 
-**Objetivo:** testar a principal suspeita da revisão sem usar o teste: as
-features relativas ao paciente (RR / rr_ref, amplitudes, FFT e wavelet /
-amp_ref...) fazem o batimento dominante de um paciente parecer N. No log,
-falham justamente as classes que dominam o próprio paciente (L, R, B e o S
-do 232); as ectópicas isoladas (V, S dos outros, F do 213) funcionam.
+**Objetivo:** reproduzir o único trabalho que acerta L e R no mesmo
+DS1/DS2 (Huang et al. 2014, BioMed Eng OnLine 13:72: L Se 91,4% / +P 37,3%;
+R Se 92,8% / +P 88,8%). Se o nosso pipeline de dados chegar perto disso com
+2 derivações, o caminho para L/R está validado; se não, há defeito nos dados.
+Também tornar o KAN reprodutível (no run anterior a mesma entrada deu
+época 24 x 38 e ~3 pontos de macro-F1 AAMI de diferença).
 
 **O que muda em relação ao run anterior:**
-- src/analysis/lopo_lr.py: deixa 109, 207, 118 e 124 de fora um por vez,
-  treina XGBoost com o resto e mede o recall de L/R do paciente de fora com
-  3 conjuntos de features (todas, absolutas, relativas ao paciente).
-- benchmark: CNN1D/LSTM guardavam a referência do state_dict (o "melhor"
-  era sempre a última época); agora copiam. RandomForest com random_state.
-  KAN e XGBoost não mudam.
-- SO_FIGURAS_V1 volta a 0 (pipeline completo); as figuras de V1 também
-  saem na etapa 5.5.
+- prepare guarda o channel_1 bruto de TODOS os registros do MIT-BIH (antes
+  era NaN fora de V1) e grava data/processed/canal1_derivacao.json; extract
+  e augment só tratam como V1 o que é V1. Features e sintéticos do modelo
+  idênticos aos de antes (conferido com dados sintéticos, arquivo a arquivo).
+- src/analysis/huang_lr.py (etapa 5.5): janela de 200 amostras por
+  derivação, z-score, centroide N×L, ICA + LDA ponderado N×R, SVM linear L×R,
+  voto. Derivação A e A+B; RR em segundos e em amostras (o artigo não define).
+  Parâmetros do artigo, nada ajustado no teste.
+- KAN: threads fixas (KAN_THREADS=4), MKL_CBWR=COMPATIBLE, algoritmos
+  determinísticos do PyTorch, CPU e "impressão digital" (loss da época 1 com
+  10 casas) no log.
 
 **O que olhar no log:**
-- "LEAVE-ONE-PATIENT-OUT": recall de L/R com "todas" × "absolutas" ×
-  "relativas". Absolutas bem acima de todas => a normalização esconde L/R.
-- tabela e figuras de V1 (118 × 207).
-- KAN e XGBoost devem repetir o run de V1 (mesma entrada); CNN/LSTM/RF mudam.
+- "LINHA DE BASE — Huang": derivação A+B, comitê e por paciente (111, 214,
+  212, 231, 232) contra os números do artigo impressos ao lado.
+- Teste local (cortes antigos, só derivação A): N×R reproduziu o artigo
+  (R Se 49,5 / +P 43,0 / N 93,8 contra 48,1 / 43,8 / 94,1); N×L não
+  (L Se 5,0 contra 32,4).
+- "determinismo:" e "[impressão digital]" nas fases 1 e 2.
 
 ## Histórico
 
+- **Revisão do código: leave-one-patient-out de L/R** — commit 978c0f2.
+  LOPO (XGBoost, com V1): todas 0–0,2%; absolutas 0–15% (207 R); relativas
+  0% -> a normalização por paciente NÃO esconde L/R; o modelo memoriza os
+  pacientes. Sem o 118, 39% dos R dele viram L (largo, mas sem saber o ramo).
+  plot_v1: o 118 NÃO tem polaridade trocada (corr 0,38 / -0,38) e tem R
+  depois do S em V1, com S profundo (-1,11 mV) e R cedo (+11 ms); a feature
+  "área dos últimos 40 ms" cai no S. Critério AHA (tempo até o pico do R em
+  V1 > 50 ms) cobriria o 118. KAN não determinístico: mesma entrada, época 1
+  difere na 3ª casa; grid 3 com 38 épocas (antes 24): AAMI 92,4% / 58,1%
+  (antes 91,7 / 60,9). XGBoost idêntico (94,1 / 72,6). CNN1D com a cópia do
+  melhor estado: 60,7% (antes 58,5). B -> f (~2.000) = paciente 102 (V5/V2,
+  como o 104). 118 min.
 - **Segunda derivação (V1): 60 features** — commit 7ebb977. Com V1: treino
   R 59% (124 sem V1), N 47% (SVDB sem V1); teste 82%. KAN (grid 3, 24 ép.):
   AAMI 91,7% / 60,9% (F caiu 68,6 → 34,8; 232: 172 S → V); 8 classes 36,3%;

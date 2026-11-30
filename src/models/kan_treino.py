@@ -48,6 +48,30 @@ LR_PATIENCE      = 30
 LR_FACTOR        = 0.5
 LR_MIN           = 1e-5
 
+# ---- Reprodutibilidade. Com a mesma entrada, dois runs do KAN divergiram já
+#      na 3ª casa decimal da época 1 (soma em ponto flutuante com várias
+#      threads), e a seleção escolheu outra época (24 x 38): ~3 pontos de
+#      macro-F1 AAMI de diferença. Fixa o nº de threads, liga os algoritmos
+#      determinísticos do PyTorch e registra a CPU no log. MKL_CBWR e
+#      OMP/MKL_NUM_THREADS são exportados em scripts/run_pipeline.sh (precisam
+#      existir antes de importar o torch).
+KAN_THREADS = int(os.environ.get("KAN_THREADS", "4"))
+
+
+def configurar_determinismo(prefixo=""):
+    torch.set_num_threads(KAN_THREADS)
+    torch.use_deterministic_algorithms(True)
+    cpu = "?"
+    try:
+        with open("/proc/cpuinfo") as f:
+            cpu = next((l.split(":", 1)[1].strip() for l in f if l.startswith("model name")), "?")
+    except OSError:
+        pass
+    print(f"{prefixo}determinismo: threads={torch.get_num_threads()} (cpu_count={os.cpu_count()}) "
+          f"| MKL_CBWR={os.environ.get('MKL_CBWR', '-')} | torch {torch.__version__} | CPU: {cpu}",
+          flush=True)
+
+
 FN_OBSERVADOS = {
     0: 26, 1:21, 2:13, 3:11, 4:4, 5:12, 6:8, 7:14
 }
@@ -234,6 +258,8 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
             sched.step(v_f1)
             estados.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+        if ep == 1:
+            print(f"{prefixo}      [impressão digital] loss época 1 = {soma / nb:.10f}", flush=True)
         if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):
             linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
             if usa_val:

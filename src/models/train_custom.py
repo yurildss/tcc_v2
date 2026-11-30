@@ -19,14 +19,14 @@ import numpy as np
 import torch
 
 from src.models.kan_config import CONFIG_PATH, carregar_config
-from src.models.kan_treino import treinar_kan
+from src.models.kan_treino import configurar_determinismo, treinar_kan
 
 SPLIT_DIR  = "data/processed/split"
 STATE_PATH = "firmware/generated_headers/kan_best_state.pt"
 
 
 def main():
-    torch.set_num_threads(os.cpu_count() or 1)
+    configurar_determinismo()
     class_names = list(joblib.load("firmware/generated_headers/encoder.pkl").classes_)
     X = torch.tensor(np.load(os.path.join(SPLIT_DIR, "X_train.npy")), dtype=torch.float32)
     y = torch.tensor(np.load(os.path.join(SPLIT_DIR, "y_train.npy")), dtype=torch.long)

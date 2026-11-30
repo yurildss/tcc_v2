@@ -45,6 +45,20 @@ import os
 import re
 
 STATS_FILE = os.environ.get("RECORD_STATS_FILE", "data/processed/record_stats.json")
+# Derivação efetiva do channel_1 por registro (gravada pelo prepare.py). Sem o
+# arquivo (cortes antigos), vale o comportamento anterior: canal 1 sem NaN = V1.
+CANAL1_FILE = os.environ.get("CANAL1_FILE", "data/processed/canal1_derivacao.json")
+_canal1_cache = None
+
+
+def canal1_eh_v1(record):
+    global _canal1_cache
+    if _canal1_cache is None:
+        _canal1_cache = {}
+        if os.path.exists(CANAL1_FILE):
+            with open(CANAL1_FILE) as f:
+                _canal1_cache = json.load(f)
+    return _canal1_cache.get(str(record), "V1") == "V1"
 _REC_PAT   = re.compile(r"_(\d{3})_labeled\.csv$|_src(\d{3})\.csv$")
 _stats_cache = None
 N_FEATURES    = 60
@@ -76,10 +90,14 @@ def load_signal_with_structure(file_path):
     # RR local gravado pelo prepare.py (NaN se o arquivo for antigo ou se o
     # batimento for o 1º do registro)
     rr_local = float(df['rr_local'].iloc[0]) if 'rr_local' in df.columns else float('nan')
-    # 2ª derivação: V1 quando o registro tem V1; NaN (ou coluna ausente) se não
-    v1 = df['channel_1'].values.astype(np.float32) if 'channel_1' in df.columns else None
-    if v1 is not None and not np.isfinite(v1).all():
-        v1 = None
+    # 2ª derivação: as features de V1 só usam o canal 1 quando ele é V1. O
+    # sinal bruto do canal 1 fica em 'canal1' (qualquer derivação) para a
+    # linha de base de Huang et al. (2014).
+    canal1 = df['channel_1'].values.astype(np.float32) if 'channel_1' in df.columns else None
+    if canal1 is not None and not np.isfinite(canal1).all():
+        canal1 = None
+    record = record_from_filename(file_path)
+    v1 = canal1 if (canal1 is not None and canal1_eh_v1(record)) else None
 
     peak_indices = np.where(types != 'NC')[0]
 
@@ -96,9 +114,10 @@ def load_signal_with_structure(file_path):
         'p_prev':    p_prev,
         'p_central': p_central,
         'p_next':    p_next,
-        'record':    record_from_filename(file_path),
+        'record':    record,
         'rr_local':  rr_local,
         'v1':        v1,
+        'canal1':    canal1,
     }
 
 
