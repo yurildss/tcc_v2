@@ -16,15 +16,18 @@ from concurrent.futures import ProcessPoolExecutor
 
 from src.models.kan_config import build_kan
 from src.features.extract import (
-    extract_from_file,
+    extract_from_file_com_janela,
     record_from_filename,
     extract_features,
     load_signal_with_structure,
     FS,
     IDX_V1,
+    N_FEATURES as N_EXTRAIDAS,
 )
+from src.features.huang import ProjetorHuang, NOMES as NOMES_HUANG
 
-N_FEATURES = 60
+# 63 extraídas do batimento + 3 escores de Huang (N×L, N×R, L×R)
+N_FEATURES = N_EXTRAIDAS + 3
 
 
 N_PROCESSOS = os.cpu_count() or 1
@@ -36,7 +39,7 @@ def build_dataset(root_dir, fs=FS):
     Usa todos os núcleos da CPU (ProcessPoolExecutor). A ordem é determinística
     (classes e arquivos ordenados), então o resultado é igual ao sequencial.
     """
-    X, y, recs = [], [], []
+    X, y, recs, J = [], [], [], []
     skipped = 0
     erros = []
 
@@ -49,14 +52,15 @@ def build_dataset(root_dir, fs=FS):
             tarefas  = [(os.path.join(class_path, f), fs) for f in arquivos]
 
             loaded = 0
-            resultados = pool.map(extract_from_file, tarefas, chunksize=64)
-            for nome, (feat, erro) in zip(arquivos, resultados):
+            resultados = pool.map(extract_from_file_com_janela, tarefas, chunksize=64)
+            for nome, (feat, erro, jan) in zip(arquivos, resultados):
                 if feat is None:
                     skipped += 1
                     if len(erros) < 5:
                         erros.append(erro)
                     continue
                 X.append(feat)
+                J.append(jan)
                 y.append(class_name)
                 # paciente de origem; "aug" marca batimentos sintéticos
                 recs.append(record_from_filename(nome) + ("_aug" if "_aug_" in nome else ""))
@@ -76,13 +80,15 @@ def build_dataset(root_dir, fs=FS):
     )
     sem_v1 = ~np.isfinite(X[:, IDX_V1:])
     assert (sem_v1.all(axis=1) == sem_v1.any(axis=1)).all(), "features de V1 parcialmente NaN"
-    return X, np.array(y), np.array(recs)
+    return X, np.array(y), np.array(recs), np.array(J, dtype=np.float32)
 
 
 # ---- Registros sem V1 (V2/V4/V5 no canal 1 e toda a SVDB): as features de
 #      V1 recebem a mediana do treino, um valor "neutro" (≈ 0 depois do
 #      StandardScaler). Sem coluna indicadora de propósito: na prática ela
 #      diria "é da SVDB", um atalho de base de dados, não de fisiologia.
+#      Os escores de Huang (últimas 3 colunas) usam o canal 1 de qualquer
+#      derivação e só faltam na SVDB; recebem a mediana da mesma forma.
 def mediana_v1(X_ref):
     return np.nanmedian(X_ref[:, IDX_V1:], axis=0)
 
@@ -107,13 +113,39 @@ print("Carregando datasets...")
 print("=" * 60)
 
 print("Train (fase 1 — 20 pacientes):")
-X_train, y_train, r_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
+X_train, y_train, r_train, J_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
 print("Train final (fase 2 — 24 pacientes):")
-X_full,  y_full,  r_full  = build_dataset(os.path.join(DATASET_ROOT, "train_full"))
+X_full,  y_full,  r_full,  J_full  = build_dataset(os.path.join(DATASET_ROOT, "train_full"))
 print("Val:")
-X_val,   y_val,   r_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
+X_val,   y_val,   r_val,   J_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
 print("Test:")
-X_test,  y_test,  r_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+X_test,  y_test,  r_test,  J_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+
+# ---- Escores de Huang: um projetor por fase, ajustado só nos batimentos
+#      ORIGINAIS (sem sintéticos) dos pacientes de treino daquela fase.
+def ajustar_huang(J, y, r, nome):
+    orig = np.array([not str(x).endswith("_aug") for x in r])
+    pac  = np.array([str(x).split("_")[0] for x in r])
+    proj = ProjetorHuang().fit(J[orig], y[orig], pac[orig])
+    print(f"  projetor de Huang ({nome}): ajustado em N {proj.n_fit['N']}, "
+          f"L {proj.n_fit['L']}, R {proj.n_fit['R']} batimentos originais com canal 1")
+    return proj
+
+print("\nEscores de Huang (N×L, N×R, L×R):")
+huang_sel  = ajustar_huang(J_train, y_train, r_train, "fase 1, 20 pacientes")
+huang_full = ajustar_huang(J_full,  y_full,  r_full,  "fase 2, 24 pacientes")
+X_val_h1   = np.hstack([X_val, huang_sel.escores(J_val)])      # validação da fase 1
+X_train    = np.hstack([X_train, huang_sel.escores(J_train)])
+X_full     = np.hstack([X_full,  huang_full.escores(J_full)])
+X_val      = np.hstack([X_val,   huang_full.escores(J_val)])
+X_test     = np.hstack([X_test,  huang_full.escores(J_test)])
+for nome_c, k in zip(NOMES_HUANG, range(N_EXTRAIDAS, N_FEATURES)):
+    por = "  ".join(f"{c} {np.nanmedian(X_test[y_test == c, k]):+.1f}" for c in ("N", "L", "R"))
+    print(f"  {nome_c:<26}: mediana no teste por classe  {por}")
+print(f"  sem canal 1 (escores = mediana do treino): treino {np.mean(~np.isfinite(X_full[:, -1])):.1%}"
+      f" | teste {np.mean(~np.isfinite(X_test[:, -1])):.1%}")
+os.makedirs("firmware/generated_headers", exist_ok=True)
+np.savez("firmware/generated_headers/huang_proj.npz", W=huang_full.W, b=huang_full.b)
 
 print(f"\nTreino fase 1 : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
 print(f"Treino final  : {X_full.shape[0]:>6} amostras")
@@ -133,8 +165,8 @@ for nome, ys, v in (("treino fase 1", y_train, v1_train), ("treino final", y_ful
 
 mediana_sel  = mediana_v1(X_train)      # fase 1: só os 20 pacientes de treino
 mediana_full = mediana_v1(X_full)       # final : os 24 pacientes
-X_train_p1 = preencher_v1(X_train, mediana_sel)
-X_val_p1   = preencher_v1(X_val,   mediana_sel)
+X_train_p1 = preencher_v1(X_train,  mediana_sel)
+X_val_p1   = preencher_v1(X_val_h1, mediana_sel)
 X_full     = preencher_v1(X_full,  mediana_full)
 X_val      = preencher_v1(X_val,   mediana_full)
 X_test     = preencher_v1(X_test,  mediana_full)

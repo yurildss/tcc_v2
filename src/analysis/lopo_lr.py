@@ -13,7 +13,7 @@
 #   deixa um paciente de L/R de fora (109, 207, 118, 124), treina um XGBoost
 #   com todo o resto (inclusive SVDB e os sintéticos dos outros pacientes) e
 #   mede quanto do L/R desse paciente ele reconhece. Três conjuntos de features:
-#     todas       — as 60 do pipeline
+#     todas       — as 66 do pipeline
 #     absolutas   — só as que não dependem das referências do paciente
 #                   (larguras em s, RR em s, razões e formas sem escala, V1 sem
 #                   amplitude)
@@ -39,11 +39,13 @@ RELATIVAS = [0, 1,                     # RR / rr_ref
              25, 26, 27, 28, 29, 30,   # áreas e variâncias / amp_ref
              31, 32, 33, 34,           # FFT do sinal / amp_ref
              35, 36, 37, 38, 39,       # wavelet do sinal / amp_ref
-             40, 41,                   # "onda P" relativa a amp_ref
-             46, 47, 48,               # RR / RR local, RR local / rr_ref
-             52, 53, 54, 57]           # V1 / amp_ref_1
-ABSOLUTAS = [i for i in range(60) if i not in RELATIVAS]
-CONJUNTOS = {"todas": list(range(60)), "absolutas": ABSOLUTAS, "relativas": RELATIVAS}
+             41, 42,                   # onda P relativa a amp_ref
+             46, 47, 48,               # RR / RR local, RR local / RR médio
+             52, 53, 54, 57,           # V1 / amp_ref_1
+             63, 64, 65]               # escores de Huang (janelas z-score)
+N_TOTAL   = 66
+ABSOLUTAS = [i for i in range(N_TOTAL) if i not in RELATIVAS]
+CONJUNTOS = {"todas": list(range(N_TOTAL)), "absolutas": ABSOLUTAS, "relativas": RELATIVAS}
 
 # paciente deixado de fora -> classes dele que interessam
 DOBRAS = {"109": ["L"], "207": ["L", "R"], "118": ["R"], "124": ["R"]}
@@ -56,7 +58,7 @@ def main():
     r = np.load(os.path.join(SPLIT_DIR, "r_train.npy"))
     pac = np.array([str(s).split("_")[0] for s in r])     # sintético conta como o paciente de origem
     orig = np.array([not str(s).endswith("_aug") for s in r])
-    assert X.shape[1] == 60, f"esperado 60 features, veio {X.shape[1]}"
+    assert X.shape[1] == N_TOTAL, f"esperado {N_TOTAL} features, veio {X.shape[1]}"
 
     print("=" * 92)
     print("LEAVE-ONE-PATIENT-OUT nos pacientes de TREINO com L/R (XGBoost; o teste não é usado)")

@@ -54,7 +54,10 @@ SEED    = 0
 # (N×L) e, um pouco, o SVM são sensíveis à escala. Em segundos o RR pesa pouco
 # perto das 200–400 amostras z-score; em amostras (~300) ele domina o centroide.
 # Rodam as duas; a principal é "s".
-RR_UNIDADES = [u for u in os.environ.get("HUANG_RR", "s,amostras").split(",") if u]
+RR_UNIDADES = [u for u in os.environ.get("HUANG_RR", "s").split(",") if u]
+# Derivações avaliadas (o run de 30/11 já registrou A e A+B com RR em s e em
+# amostras; por padrão fica só A+B em segundos, ~3 min em vez de ~14)
+CONFIGS = [c for c in os.environ.get("HUANG_CONFIGS", "A+B").split(",") if c]
 
 DS1 = ["101", "106", "108", "109", "112", "114", "115", "116", "118", "119", "122",
        "124", "201", "203", "205", "207", "208", "209", "215", "220", "223", "230"]
@@ -236,8 +239,9 @@ def main():
     out = []
     for unidade in RR_UNIDADES:
         rr_u = rr if unidade == "s" else rr * FS
-        rodar("A", rec, y, A, B, rr_u, out, unidade)
-        if B is not None:
+        if "A" in CONFIGS or B is None:
+            rodar("A", rec, y, A, B, rr_u, out, unidade)
+        if B is not None and "A+B" in CONFIGS:
             rodar("A+B", rec, y, A, B, rr_u, out, unidade)
     if B is None:
         print("\n(sem channel_1 em todos os batimentos: só a derivação A)")

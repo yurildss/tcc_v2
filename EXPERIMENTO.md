@@ -9,38 +9,56 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** lr-bloqueio-ramo
-**Título:** Linha de base de Huang et al. (2014) para N/L/R + KAN determinístico
+**Branch:** correcoes-consolidadas (a partir da lr-bloqueio-ramo, commit 08b37e9)
+**Título:** Todas as correções conhecidas num run só (66 features)
 
-**Objetivo:** reproduzir o único trabalho que acerta L e R no mesmo
-DS1/DS2 (Huang et al. 2014, BioMed Eng OnLine 13:72: L Se 91,4% / +P 37,3%;
-R Se 92,8% / +P 88,8%). Se o nosso pipeline de dados chegar perto disso com
-2 derivações, o caminho para L/R está validado; se não, há defeito nos dados.
-Também tornar o KAN reprodutível (no run anterior a mesma entrada deu
-época 24 x 38 e ~3 pontos de macro-F1 AAMI de diferença).
+**Objetivo:** juntar numa branch todos os defeitos de implementação achados
+na revisão e nos últimos runs, mais as features que a literatura e os dados
+indicam. Foco: AAMI (S e F) e, nas 8 classes, L e R.
 
-**O que muda em relação ao run anterior:**
-- prepare guarda o channel_1 bruto de TODOS os registros do MIT-BIH (antes
-  era NaN fora de V1) e grava data/processed/canal1_derivacao.json; extract
-  e augment só tratam como V1 o que é V1. Features e sintéticos do modelo
-  idênticos aos de antes (conferido com dados sintéticos, arquivo a arquivo).
-- src/analysis/huang_lr.py (etapa 5.5): janela de 200 amostras por
-  derivação, z-score, centroide N×L, ICA + LDA ponderado N×R, SVM linear L×R,
-  voto. Derivação A e A+B; RR em segundos e em amostras (o artigo não define).
-  Parâmetros do artigo, nada ajustado no teste.
-- KAN: threads fixas (KAN_THREADS=4), MKL_CBWR=COMPATIBLE, algoritmos
-  determinísticos do PyTorch, CPU e "impressão digital" (loss da época 1 com
-  10 casas) no log.
+**O que muda em relação ao run anterior (08b37e9):**
+- RR relativo pela MÉDIA, não pela mediana [0-1] e [46-48] (paciente e
+  local). No 232 (~80% A) a mediana é o RR do próprio A e o RR relativo dava
+  ~1. Escolha feita SÓ com o DS1 (validação cruzada por paciente, XGBoost,
+  cortes antigos): Se S 48,2 -> 54,8%, +P 37,7 -> 40,1%. Retirar o RR em
+  segundos ajudava o S do teste, mas não no DS1: fica (não escolher pelo teste).
+- Onda P [40-42]: a janela ia do pico anterior até o QRS e pegava a onda T
+  ("P presente" = 1 em 96%). Agora: 250 ms a 20 ms antes do início do QRS;
+  features = intervalo P -> QRS (s), amplitude da P, variância da janela.
+- Features duplicadas [43-44] (cópias exatas de 18 e 23) substituídas por:
+  largura do QRS pela inclinação em MLII e duração do S terminal em MLII.
+- V1 [60-62] (critérios AHA): tempo até o pico do R em V1, largura do QRS
+  em V1 pela inclinação e largura combinada MLII+V1 pela inclinação.
+- [63-65] escores lineares de Huang et al. (2014): N×L, N×R, L×R. Um
+  projetor por fase, ajustado só nos batimentos originais de treino; viram
+  uma matriz 3×401 (huang_proj.npz). A linha de base deles achou 88,5% dos
+  R do teste, contra 9% do KAN.
+- Augment: o "timeshift" só somava uma constante ao sample # (batimento
+  idêntico ao original em ~1/5 dos casos). Virou esticamento no tempo
+  (±6%, RR e morfologia). L passa a ter augmentation (3.947 -> 8.075).
+  O canal 1 de qualquer derivação recebe a mesma transformação.
+- huang_lr (diagnóstico): só A+B com RR em segundos (~3 min em vez de 14).
 
 **O que olhar no log:**
-- "LINHA DE BASE — Huang": derivação A+B, comitê e por paciente (111, 214,
-  212, 231, 232) contra os números do artigo impressos ao lado.
-- Teste local (cortes antigos, só derivação A): N×R reproduziu o artigo
-  (R Se 49,5 / +P 43,0 / N 93,8 contra 48,1 / 43,8 / 94,1); N×L não
-  (L Se 5,0 contra 32,4).
-- "determinismo:" e "[impressão digital]" nas fases 1 e 2.
+- KAN, AAMI sem marcapasso: S (232 e demais) e F (213), contra 91,7% /
+  60,7% do run anterior; nas 8 classes, L e R.
+- XGBoost: comparar com 94,1% / 72,6%.
+- "Escores de Huang": medianas por classe no teste (L alto no N×L, R alto
+  no N×R e no L×R).
+- Teste local (sintético) passou do prepare ao export com 66 features.
 
 ## Histórico
+
+- **Linha de base de Huang et al. (2014) + KAN determinístico** — commit
+  08b37e9. Huang A+B (RR em s), comitê no DS2: R Se 88,5% / +P 95,9%
+  (artigo 92,8 / 88,8); L 37,7% / 19,2% (artigo 91,4 / 37,3); N×R sozinho
+  R 99,1 / 95,6. Só MLII: R 57,7 / 40,2. N×L (centroide) é o elo fraco:
+  62,4% contra 91,4% (214: 24,6%); sensível à unidade do RR (29,8% em
+  amostras). XGBoost repetiu 94,09 / 72,65 (features iguais). KAN grid 3,
+  24 épocas: AAMI 91,7% / 60,7% (S 25,4/25,8; V 95,3/86,0; F 34,3/28,5);
+  8 classes 74,1% / 36,2%; L 0,7%, R 9,3%. Impressão digital fase 1 grid 3
+  0.7988975597, fase 2 0.8014353780. RF (semente fixa) 91,8 / 69,7.
+  130 min.
 
 - **Revisão do código: leave-one-patient-out de L/R** — commit 978c0f2.
   LOPO (XGBoost, com V1): todas 0–0,2%; absolutas 0–15% (207 R); relativas

@@ -26,7 +26,7 @@ def kurtosis(x):
     v = _scipy_kurtosis(x)
     return float(v) if np.isfinite(v) else 0.0
 from scipy.fft import rfft, rfftfreq
-from scipy.signal import find_peaks
+from scipy.signal import find_peaks, butter, filtfilt
 
 FS = 360  # frequência de amostragem em Hz
 
@@ -61,8 +61,8 @@ def canal1_eh_v1(record):
     return _canal1_cache.get(str(record), "V1") == "V1"
 _REC_PAT   = re.compile(r"_(\d{3})_labeled\.csv$|_src(\d{3})\.csv$")
 _stats_cache = None
-N_FEATURES    = 60
-IDX_V1        = 49    # [49-59]: features da 2ª derivação (V1)
+N_FEATURES    = 63    # extraídas do batimento; o pipeline acrescenta os 3 escores de Huang
+IDX_V1        = 49    # [49-62]: features que dependem da 2ª derivação (V1)
 N_FEATURES_V1 = N_FEATURES - IDX_V1
 _AMP_MIN = 1e-3   # mV — proteção contra divisão por zero
 
@@ -90,6 +90,8 @@ def load_signal_with_structure(file_path):
     # RR local gravado pelo prepare.py (NaN se o arquivo for antigo ou se o
     # batimento for o 1º do registro)
     rr_local = float(df['rr_local'].iloc[0]) if 'rr_local' in df.columns else float('nan')
+    rr_local_media = (float(df['rr_local_media'].iloc[0]) if 'rr_local_media' in df.columns
+                      else float('nan'))
     # 2ª derivação: as features de V1 só usam o canal 1 quando ele é V1. O
     # sinal bruto do canal 1 fica em 'canal1' (qualquer derivação) para a
     # linha de base de Huang et al. (2014).
@@ -116,6 +118,7 @@ def load_signal_with_structure(file_path):
         'p_next':    p_next,
         'record':    record,
         'rr_local':  rr_local,
+        'rr_local_media': rr_local_media,
         'v1':        v1,
         'canal1':    canal1,
     }
@@ -133,15 +136,22 @@ def extract_features(signal_data, fs=FS):
 
     ref    = record_stats(signal_data['record'])
     RR_REF = float(ref['rr_ref'])
+    # Referência do RR relativo: a MÉDIA do paciente (antes: a mediana). Quando
+    # a arritmia domina o registro (232: ~80% dos batimentos são A), a mediana
+    # é o RR do próprio A e o RR relativo dele dá ~1 ("não prematuro"); a média
+    # inclui as pausas e o A volta a aparecer prematuro (~0,73). Validação
+    # cruzada por paciente SÓ no DS1 (XGBoost): Se S 48,2 -> 54,8% e +P 37,7 ->
+    # 40,1%. Registros sem 'rr_media' (stats antigos) usam a mediana.
+    RR_MEDIA = float(ref.get('rr_media', RR_REF))
     A      = max(float(ref['amp_ref']), _AMP_MIN)
 
     rr_pre  = float(samples[p_central] - samples[p_prev])
     rr_post = float(samples[p_next]    - samples[p_central])
     rr_mean = (rr_pre + rr_post) / 2.0
 
-    # [0-1] RR relativo ao ritmo habitual do paciente (1.0 = típico; <1 = prematuro)
-    features.append(rr_pre  / RR_REF)
-    features.append(rr_post / RR_REF)
+    # [0-1] RR relativo ao RR médio do paciente (1.0 = típico; <1 = prematuro)
+    features.append(rr_pre  / RR_MEDIA)
+    features.append(rr_post / RR_MEDIA)
     features.append(rr_post / (rr_pre + 1e-6))
     # [3-4] RR absoluto em segundos. Tempo é fisiológico e comparável entre
     # pessoas (não depende do eletrodo), e o RR relativo sozinho falha quando a
@@ -256,33 +266,50 @@ def extract_features(signal_data, fs=FS):
     for c in coeffs:
         features.append(float(np.sum(c ** 2)))
 
-    p_wave_window = sig[p_prev + margin : p_central - int(0.04 * fs)]
-
-    if len(p_wave_window) > 10:
-        p_wave_max     = float(np.max(p_wave_window) - baseline) / A
-        p_wave_present = 1.0 if p_wave_max > 0.05 else 0.0   # 5% da amplitude típica do QRS
-        local_max_idx  = int(np.argmax(p_wave_window))
-        p_wave_pos_rel = float(local_max_idx) / (len(p_wave_window) + 1e-6)
+    # [40-42] Onda P. Antes a janela ia de 50 ms após o pico ANTERIOR até 40 ms
+    # antes do central: o máximo dela era quase sempre a onda T do batimento
+    # anterior, e "P presente" valia 1 em 96% dos batimentos. Agora a P é
+    # procurada onde ela fica: de 250 ms a 20 ms antes do início do QRS, sem
+    # voltar mais que metade do RR (no prematuro a P cai sobre a T; aí a
+    # janela encurta e a medida reflete isso).
+    p_ini = max(qrs_start - int(0.25 * fs), p_prev + int(0.5 * (p_central - p_prev)))
+    p_fim = qrs_start - int(0.02 * fs)
+    p_win = sig[p_ini:p_fim]
+    if len(p_win) > 10:
+        d_p = np.asarray(p_win, dtype=np.float64) - baseline
+        k_p = int(np.argmax(np.abs(d_p)))
+        pr_intervalo = float(p_fim - (p_ini + k_p)) / fs + 0.02   # pico da P -> início do QRS (s)
+        p_amp        = float(d_p[k_p]) / A                        # com sinal (P invertida < 0)
+        p_energia    = float(np.var(d_p)) / A**2
     else:
-        p_wave_max = p_wave_present = p_wave_pos_rel = 0.0
+        pr_intervalo = p_amp = p_energia = 0.0
 
-    features.append(p_wave_present)
-    features.append(p_wave_max)
-    features.append(p_wave_pos_rel)
+    features.append(pr_intervalo)    # [40] intervalo pico da P -> início do QRS (s)
+    features.append(p_amp)           # [41] amplitude da P / amp_ref
+    features.append(p_energia)       # [42] variância da janela da P / amp_ref²
 
-    features.append(float(skew(pre_seg))     if len(pre_seg)  > 5 else 0.0)
-    features.append(float(skew(post_seg))    if len(post_seg) > 5 else 0.0)
+    # [43-44] (antes: skewness pré/pós, cópias exatas das features 18 e 23)
+    # Largura do QRS pela INCLINAÇÃO (passa-banda 5-25 Hz, |derivada|): pega
+    # o QRS inteiro, inclusive Q e S pequenos, onde a medida por amplitude [11]
+    # só pega a deflexão principal (N ~50 ms; L de 72 a 92 ms). E a duração do
+    # S terminal em MLII (critério AHA do bloqueio de ramo direito).
+    s_inc, e_inc = delimitar_qrs_inclinacao(sig, p_prev, p_central, p_next, fs)
+    features.append(float(e_inc - s_inc + 1) / fs)                       # [43]
+    features.append(s_terminal(sig, baseline, s_inc, e_inc, fs))       # [44]
     features.append(float(kurtosis(cen_seg)) if len(cen_seg)  > 5 else 0.0)
 
-    # [46-48] RR relativo ao ritmo LOCAL (mediana dos 10 RR anteriores), como nos
-    # trabalhos clássicos inter-paciente (de Chazal et al., 2004). Sem RR local
-    # disponível, usa o RR de referência do paciente.
-    rr_loc = signal_data.get('rr_local', float('nan'))
+    # [46-48] RR relativo ao ritmo LOCAL (MÉDIA dos 10 RR anteriores; antes a
+    # mediana, pelo mesmo motivo do [0-1]), como nos trabalhos clássicos
+    # inter-paciente (de Chazal et al., 2004: "local average RR"). Sem a
+    # média local (cortes antigos), usa a mediana local e depois o paciente.
+    rr_loc = signal_data.get('rr_local_media', float('nan'))
     if not (np.isfinite(rr_loc) and rr_loc > 0):
-        rr_loc = RR_REF
+        rr_loc = signal_data.get('rr_local', float('nan'))
+    if not (np.isfinite(rr_loc) and rr_loc > 0):
+        rr_loc = RR_MEDIA
     features.append(rr_pre  / rr_loc)
     features.append(rr_post / rr_loc)
-    features.append(rr_loc  / RR_REF)
+    features.append(rr_loc  / RR_MEDIA)
 
     # [49-59] 2ª derivação (V1). Sem V1 no registro: NaN, preenchido depois
     # com um valor neutro (mediana do treino) em src/models/pipeline_kan.py.
@@ -290,7 +317,7 @@ def extract_features(signal_data, fs=FS):
     if v1 is not None:
         A1 = max(float(ref.get('amp_ref_1', np.ptp(v1))), _AMP_MIN)
         features += features_v1(v1, p_prev, p_central, p_next,
-                                qrs_start, qrs_end, A1, fs)
+                                qrs_start, qrs_end, A1, fs, s_inc, e_inc)
     else:
         features += [float('nan')] * N_FEATURES_V1
 
@@ -307,8 +334,9 @@ V1_SUSTENT_S  = 0.016   # em V1 o QRS é multifásico (r-S-R'): nas trocas de si
                         # desvio passa perto de zero; 8 ms (o do MLII) cortava o r inicial
 
 
-def features_v1(v1, p_prev, p_central, p_next, qrs_start0, qrs_end0, A1, fs=FS):
-    """11 features do QRS em V1, a derivação clássica do bloqueio de ramo.
+def features_v1(v1, p_prev, p_central, p_next, qrs_start0, qrs_end0, A1, fs=FS,
+                s_inc0=None, e_inc0=None):
+    """14 features do QRS em V1, a derivação clássica do bloqueio de ramo.
 
     Bloqueio de ramo direito (R): QRS largo com rSR' (R terminal positivo,
     "orelha de coelho"). Bloqueio de ramo esquerdo (L): QS ou rS largo,
@@ -343,6 +371,16 @@ def features_v1(v1, p_prev, p_central, p_next, qrs_start0, qrs_end0, A1, fs=FS):
     abs_q = np.abs(q)
     frac_2a_metade = float(np.sum(abs_q[m // 2:])) / (float(np.sum(abs_q)) + 1e-9)
 
+    # [60-62] Critérios da AHA (Surawicz et al., 2009) com o QRS pela inclinação:
+    # tempo até o pico do R em V1 (> 50 ms no bloqueio direito: o R' é tardio),
+    # largura do QRS em V1 e largura combinada MLII+V1 (>= 120 ms no bloqueio).
+    s_v, e_v = delimitar_qrs_inclinacao(v1, p_prev, p_central, p_next, fs)
+    if s_inc0 is None:
+        s_inc0, e_inc0 = s_v, e_v
+    ini_c, fim_c = min(s_inc0, s_v), max(e_inc0, e_v)
+    trecho = np.asarray(v1[ini_c:fim_c + 1], dtype=np.float64) - base
+    t_pico_r = float(np.argmax(trecho)) / fs if trecho.max() > 0 else 0.0
+
     return [
         w1,                         # [49] largura do QRS em V1 (s)
         wc,                         # [50] largura combinada MLII+V1 (s)
@@ -355,6 +393,9 @@ def features_v1(v1, p_prev, p_central, p_next, qrs_start0, qrs_end0, A1, fs=FS):
         area_terminal,              # [57] área dos últimos 40 ms (R' > 0, S < 0)
         frac_2a_metade,             # [58] fração da energia na 2ª metade do QRS
         float(np.mean(q < 0)),      # [59] fração do QRS abaixo da linha de base
+        t_pico_r,                   # [60] início do QRS -> pico do R em V1 (s)
+        float(e_v - s_v + 1) / fs,  # [61] largura do QRS em V1 pela inclinação (s)
+        float(fim_c - ini_c + 1) / fs,  # [62] largura combinada MLII+V1 pela inclinação (s)
     ]
 
 
@@ -410,6 +451,103 @@ def delimitar_qrs(sig, baseline, p_prev, p_central, p_next, fs=FS, sustent_s=QRS
         return ultimo_acima
 
     return lo + andar(-1), lo + andar(+1), lo + pk
+
+
+_BP_B, _BP_A = butter(2, [5 / (FS / 2), 25 / (FS / 2)], btype="band")
+INC_LIMIAR   = 0.10    # fim do QRS: inclinação < 10% da maior inclinação...
+INC_SUSTENT  = 0.016   # ...por 16 ms seguidos
+
+
+def delimitar_qrs_inclinacao(sig, p_prev, p_central, p_next, fs=FS):
+    """Início e fim do QRS pela inclinação do sinal (não pela amplitude).
+
+    Passa-banda 5-25 Hz, |derivada| suavizada em 16 ms; a partir da maior
+    inclinação perto da anotação, caminha para os dois lados até ela ficar
+    abaixo de 10% do pico por 16 ms. Pega Q e S pequenos e o S arrastado do
+    bloqueio de ramo, que a medida por amplitude perde (documento
+    investigacao_LR.md: N 50 -> 100 ms; L 81 -> 169 ms).
+    """
+    n = len(sig)
+    x = np.asarray(sig, dtype=np.float64)
+    if n > 3 * max(len(_BP_A), len(_BP_B)):
+        x = filtfilt(_BP_B, _BP_A, x, padlen=min(3 * max(len(_BP_A), len(_BP_B)), n - 1))
+    d = np.abs(np.diff(x, prepend=x[0]))
+    w = max(2, int(round(INC_SUSTENT * fs)))
+    d = np.convolve(d, np.ones(w) / w, mode="same")
+    margem, busca = int(0.05 * fs), int(QRS_BUSCA_S * fs)
+    lo = max(0, p_prev + margem, p_central - busca)
+    hi = min(n - 1, p_next - margem, p_central + busca)
+    if hi - lo < 4:
+        return max(0, p_central - 2), min(n - 1, p_central + 2)
+    seg = d[lo:hi + 1]
+    c = p_central - lo
+    k0, k1 = max(0, c - margem), min(len(seg) - 1, c + margem)
+    pk = k0 + int(np.argmax(seg[k0:k1 + 1]))
+    lim = INC_LIMIAR * seg[pk]
+
+    def andar(passo):
+        ultimo, abaixo, i = pk, 0, pk
+        while 0 <= i + passo < len(seg):
+            i += passo
+            if seg[i] >= lim:
+                ultimo, abaixo = i, 0
+            else:
+                abaixo += 1
+                if abaixo >= w:
+                    break
+        return ultimo
+
+    return lo + andar(-1), lo + andar(+1)
+
+
+def s_terminal(sig, baseline, ini, fim, fs=FS):
+    """Duração (s) da deflexão NEGATIVA final do QRS (S terminal); 0 se o QRS
+    termina positivo. S largo e arrastado é critério de bloqueio de ramo direito."""
+    d = np.asarray(sig[ini:fim + 1], dtype=np.float64) - baseline
+    if len(d) < 3:
+        return 0.0
+    lim = 0.05 * float(np.ptp(d))
+    ativos = np.flatnonzero(np.abs(d) > lim)
+    if len(ativos) == 0 or d[ativos[-1]] > 0:
+        return 0.0
+    k = ativos[-1]
+    j = k
+    while j - 1 >= 0 and d[j - 1] < -lim:
+        j -= 1
+    return float(k - j + 1) / fs
+
+
+HUANG_MEIA = 100   # janela de 200 amostras por derivação (Huang et al., 2014)
+
+
+def _janela_z(sig, pc):
+    ini, fim = pc - HUANG_MEIA, pc + HUANG_MEIA
+    w = np.asarray(sig[max(0, ini):min(len(sig), fim)], dtype=np.float64)
+    w = np.pad(w, (max(0, -ini), max(0, fim - len(sig))), mode="edge")
+    return ((w - w.mean()) / (w.std() + 1e-9)).astype(np.float32)
+
+
+def janela_huang(data, fs=FS):
+    """[MLII (200) | canal 1 (200) | RR_pre (s)]: entrada dos escores de Huang.
+    Sem canal 1 (SVDB): a parte do canal 1 é NaN e os escores viram NaN."""
+    pc = data['p_central']
+    a = _janela_z(data['signal'], pc)
+    c1 = data.get('canal1')
+    b = _janela_z(c1, pc) if c1 is not None else np.full(2 * HUANG_MEIA, np.nan, np.float32)
+    rr = (data['samples'][pc] - data['samples'][data['p_prev']]) / fs
+    return np.concatenate([a, b, [np.float32(rr)]]).astype(np.float32)
+
+
+def extract_from_file_com_janela(args):
+    """Como extract_from_file, mas devolve também a janela de Huang."""
+    path, fs = args
+    data = load_signal_with_structure(path)
+    if data is None:
+        return None, f"{os.path.basename(path)}: não tem exatamente 3 picos", None
+    try:
+        return extract_features(data, fs), None, janela_huang(data, fs)
+    except Exception as e:
+        return None, f"{os.path.basename(path)}: {e}", None
 
 
 def extract_from_file(args):

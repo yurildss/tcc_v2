@@ -41,9 +41,10 @@ def _carregar_extras():
 
 REGISTROS_EXTRA = _carregar_extras()
 
-# Derivação efetiva do channel_1 (prepare.py). Só o V1 entra no augmentation,
-# como antes: o canal 1 de outras derivações fica copiado sem transformação
-# (as features não o usam), e os sorteios do augment ficam iguais aos de antes.
+# Derivação efetiva do channel_1 (prepare.py). O canal 1 entra no
+# augmentation sempre que existe (qualquer derivação): os escores de Huang
+# usam o canal 1 de todos os registros, e o esticamento no tempo muda o
+# comprimento do batimento, então os dois canais precisam da mesma transformação.
 CANAL1_JSON = "data/processed/canal1_derivacao.json"
 if os.path.exists(CANAL1_JSON):
     import json as _json
@@ -57,7 +58,9 @@ def eh_extra(fname):
     return fname.rsplit('_', 2)[-2] in REGISTROS_EXTRA   # ..._<record>_labeled.csv
 
 # Classes que recebem augmentation (as demais só copiam/subsamplelam)
-CLASSES_AUG = {'A', 'B', 'F', 'R', 'V', 'f'}
+# L entra: no treino inter-paciente sobram ~3.900 L (2 pacientes) e a meta é
+# 8.075; sem augmentation a classe ficava com metade das amostras das outras.
+CLASSES_AUG = {'A', 'B', 'F', 'L', 'R', 'V', 'f'}
 
 # Metas finais por classe
 METAS = {
@@ -73,7 +76,7 @@ METAS = {
 
 # Parâmetros de cada técnica
 PARAMS = {
-    'timeshift':       {'shift_range':  (-20, 20)},
+    'esticamento':     {'fator_range':  (0.94, 1.06)},
     'jitter':          {'noise_factor': (0.002, 0.008)},
     'amplitude_scale': {'scale_range':  (0.85, 1.15)},
     'baseline_wander': {'freq_range':   (0.05, 0.5),
@@ -94,12 +97,27 @@ PARAMS = {
 RNG_CANAL1 = np.random.default_rng(SEED + 1)
 
 
-def t_timeshift(canais, samples, shift_range=(-20, 20)):
-    shift = random.randint(*shift_range)
-    new_samples = samples + shift
-    if new_samples.min() < 0:
-        new_samples -= new_samples.min()
-    return [c.copy() for c in canais], new_samples
+def t_esticamento(canais, samples, tipos, fator_range=(0.94, 1.06)):
+    """Estica ou comprime o batimento inteiro no tempo (fator ±6%).
+
+    Substitui o antigo 'timeshift', que só somava uma constante ao 'sample #':
+    como RR e posições são diferenças, o batimento saía IDÊNTICO ao original.
+    Aqui o segmento (pico anterior -> pico posterior) é reamostrado por
+    interpolação linear: o RR, a largura do QRS e as ondas mudam pelo mesmo
+    fator, como numa frequência cardíaca um pouco diferente. As anotações vão
+    para a posição correspondente; o 'sample #' segue contínuo a 360 Hz.
+    """
+    fator = random.uniform(*fator_range)
+    n = len(samples)
+    m = int(round((n - 1) * fator)) + 1
+    x_novo = np.linspace(0, n - 1, m)
+    x_orig = np.arange(n)
+    canais_novos = [np.interp(x_novo, x_orig, c).astype(np.float32) for c in canais]
+    tipos_novos = np.full(m, 'NC', dtype=object)
+    for i in np.flatnonzero(tipos != 'NC'):
+        tipos_novos[int(round(i * (m - 1) / (n - 1)))] = tipos[i]
+    samples_novos = samples[0] + np.arange(m, dtype=np.int64)
+    return canais_novos, samples_novos, tipos_novos, fator
 
 def t_jitter(canais, samples, noise_factor=(0.002, 0.008)):
     factor = random.uniform(*noise_factor)
@@ -132,7 +150,7 @@ def t_smooth(canais, samples, window_range=(2, 4)):
     return saida, samples
 
 TECNICAS_FN = {
-    'timeshift':       t_timeshift,
+    'esticamento':     t_esticamento,
     'jitter':          t_jitter,
     'amplitude_scale': t_amplitude_scale,
     'baseline_wander': t_baseline_wander,
@@ -143,7 +161,10 @@ TECNICAS_FN = {
 # APLICADOR COM COMBINAÇÃO ALEATÓRIA
 # =============================================================================
 
-def aplicar_combinacao(canais, samples):
+def aplicar_combinacao(canais, samples, tipos):
+    """Aplica 1 a 3 técnicas sorteadas. Devolve canais, sample #, tipos (o
+    esticamento muda o comprimento e a posição das anotações) e o fator de
+    tempo aplicado (1.0 sem esticamento), usado para escalar o RR local."""
     todas = list(TECNICAS_FN.keys())
 
     n_tec = random.choices([1, 2, 3], weights=[0.3, 0.5, 0.2])[0]
@@ -151,13 +172,18 @@ def aplicar_combinacao(canais, samples):
 
     sig_aug  = [c.copy().astype(np.float32) for c in canais]
     smp_aug  = samples.copy()
+    tip_aug  = tipos.copy()
+    fator    = 1.0
 
     for tec in escolhidas:
         fn     = TECNICAS_FN[tec]
         params = PARAMS[tec]
-        sig_aug, smp_aug = fn(sig_aug, smp_aug, **params)
+        if tec == 'esticamento':
+            sig_aug, smp_aug, tip_aug, fator = fn(sig_aug, smp_aug, tip_aug, **params)
+        else:
+            sig_aug, smp_aug = fn(sig_aug, smp_aug, **params)
 
-    return sig_aug, smp_aug, escolhidas
+    return sig_aug, smp_aug, tip_aug, fator, escolhidas
 
 # =============================================================================
 # CARREGAMENTO DOS ORIGINAIS
@@ -267,31 +293,42 @@ for cls in sorted(METAS.keys()):
         df_orig = item['df'].copy()
         signal  = df_orig['channel_0'].values.astype(np.float32)
         samples = df_orig['sample #'].values.astype(np.int64)
+        tipos   = df_orig['type'].values.astype(object)
         canais  = [signal]
-        # channel_1 entra só quando é V1 (e sem NaN); senão é copiado como está
-        rec_item = item['fname'].rsplit('_', 2)[-2]
-        if 'channel_1' in df_orig.columns and CANAL1.get(rec_item, "V1") == "V1":
-            v1 = df_orig['channel_1'].values.astype(np.float32)
-            if np.isfinite(v1).all():
-                canais.append(v1)
+        # channel_1 entra sempre que existe e não é NaN (qualquer derivação)
+        if 'channel_1' in df_orig.columns:
+            c1 = df_orig['channel_1'].values.astype(np.float32)
+            if np.isfinite(c1).all():
+                canais.append(c1)
 
         try:
-            sig_aug, smp_aug, tecnicas_usadas = aplicar_combinacao(canais, samples)
+            sig_aug, smp_aug, tip_aug, fator, tecnicas_usadas = aplicar_combinacao(canais, samples, tipos)
         except Exception:
             continue
 
         # Validação
         if not all(np.all(np.isfinite(c)) for c in sig_aug):
             continue
-        if any(len(c) != len(signal) for c in sig_aug):
+        if any(len(c) != len(smp_aug) for c in sig_aug) or np.sum(tip_aug != 'NC') != 3:
             continue
 
-        # Monta DataFrame
-        df_aug              = df_orig.copy()
-        df_aug['channel_0'] = sig_aug[0]
-        if len(sig_aug) > 1:
-            df_aug['channel_1'] = sig_aug[1]
-        df_aug['sample #']  = smp_aug
+        # Monta DataFrame (mesmas colunas e ordem do original; o comprimento
+        # muda quando há esticamento)
+        m = len(smp_aug)
+        df_aug = pd.DataFrame({'channel_0': sig_aug[0]})
+        if 'channel_1' in df_orig.columns:
+            df_aug['channel_1'] = sig_aug[1] if len(sig_aug) > 1 else np.full(m, np.nan)
+        df_aug['sample #'] = smp_aug
+        df_aug['type']     = tip_aug
+        for col in df_orig.columns:
+            if col in df_aug.columns:
+                continue
+            if col in ('rr_local', 'rr_local_media'):
+                # RR local acompanha o esticamento (mesma frequência, outro fator)
+                df_aug[col] = float(df_orig[col].iloc[0]) * fator
+            else:
+                df_aug[col] = df_orig[col].iloc[0]
+        df_aug = df_aug[list(df_orig.columns)]
 
         # Nome do arquivo com técnicas usadas no nome para rastreabilidade
         tec_tag  = '_'.join(tecnicas_usadas)

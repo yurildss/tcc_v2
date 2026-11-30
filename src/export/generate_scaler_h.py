@@ -6,11 +6,12 @@
 # =============================================================================
 import os
 
-# Nomes das 60 features na ordem exata de src/features/extract.py
+# Nomes das 66 features: 63 de src/features/extract.py + 3 escores de Huang
+# (src/features/huang.py, acrescentados em src/models/pipeline_kan.py)
 FEATURE_NAMES = [
     # Bloco 1 — RR Intervals [0-4]
-    "RR_pre / RR mediano do paciente",
-    "RR_post / RR mediano do paciente",
+    "RR_pre / RR medio do paciente",
+    "RR_post / RR medio do paciente",
     "Razao RR post/pre",
     "RR_pre (s)",
     "RR_post (s)",
@@ -58,18 +59,18 @@ FEATURE_NAMES = [
     "Wavelet energia lv4 (detalhe) / amp_ref^2",
     "Wavelet energia approx / amp_ref^2",
     # Bloco 10 — Onda P [40-42]
-    "Onda P: presente (0 ou 1)",
+    "Onda P: pico da P -> inicio do QRS (s)",
     "Onda P: amplitude / amp_ref",
-    "Onda P: posicao relativa",
-    # Bloco 11 — Skew/Kurt por segmento [43-45]
-    "Skewness segmento pre",
-    "Skewness segmento pos",
+    "Onda P: variancia da janela / amp_ref^2",
+    # Bloco 11 — QRS pela inclinacao e S terminal [43-44]; curtose [45]
+    "Largura QRS pela inclinacao MLII (s)",
+    "S terminal em MLII: duracao (s)",
     "Kurtosis QRS central",
-    # Bloco 12 — RR local (mediana dos 10 RR anteriores) [46-48]
-    "RR_pre / RR local",
-    "RR_post / RR local",
-    "RR local / RR mediano do paciente",
-    # Bloco 13 — 2a derivacao (V1) [49-59]; sem V1: mediana do treino
+    # Bloco 12 — RR local (media dos 10 RR anteriores) [46-48]
+    "RR_pre / RR local medio",
+    "RR_post / RR local medio",
+    "RR local medio / RR medio do paciente",
+    # Bloco 13 — 2a derivacao (V1) [49-62]; sem V1: mediana do treino
     "V1: largura QRS (s)",
     "Largura QRS combinada MLII+V1 (s)",
     "Maior largura QRS entre MLII e V1 (s)",
@@ -81,9 +82,16 @@ FEATURE_NAMES = [
     "V1: area dos ultimos 40 ms / amp_ref_1",
     "V1: fracao da energia na 2a metade do QRS",
     "V1: fracao do QRS abaixo da linha de base",
+    "V1: inicio do QRS -> pico do R (s)",
+    "V1: largura QRS pela inclinacao (s)",
+    "Largura QRS pela inclinacao MLII+V1 (s)",
+    # Bloco 14 — escores lineares de Huang et al. (2014) [63-65]; sem canal 1: mediana
+    "Huang N x L (centroide)",
+    "Huang N x R (ICA + LDA)",
+    "Huang L x R (SVM linear)",
 ]
 
-assert len(FEATURE_NAMES) == 60
+assert len(FEATURE_NAMES) == 66
 
 
 def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/scaler.h"):

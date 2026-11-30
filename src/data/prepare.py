@@ -18,7 +18,7 @@
 #
 # SAÍDA:
 #   data/processed/cut_beats/<classe>/<classe>_beat_<N>_<record>.csv
-#   Colunas: channel_0, channel_1, sample #, type, rr_local
+#   Colunas: channel_0, channel_1, sample #, type, rr_local, rr_local_media
 #   channel_0 = MLII; channel_1 = 2ª derivação do MIT-BIH (V1 na maioria;
 #   qual é cada uma fica em data/processed/canal1_derivacao.json). SVDB: NaN.
 #   (ver "SEGUNDA DERIVAÇÃO" abaixo; branch lr-bloqueio-ramo)
@@ -206,6 +206,10 @@ if os.environ.get("HARMONIZAR_BANDA", "0") == "1":
 #   rr_ref  : mediana dos intervalos RR entre batimentos consecutivos (amostras)
 #   amp_ref : mediana da amplitude pico-a-pico do QRS (janela ±60 ms) em mV
 #   amp_ref_1: o mesmo no canal 1 (V1), só nos registros que têm V1
+#   rr_media: MÉDIA dos intervalos RR (amostras). A mediana descreve o ritmo
+#            "típico"; quando a arritmia domina o registro (ex.: 232, ~80% A),
+#            o típico É o batimento prematuro e o RR relativo à mediana dá ~1.
+#            A média inclui as pausas longas e mantém o A prematuro (< 1).
 # Não usam rótulo de classe, só a posição dos batimentos — no ESP32, em modo
 # "grava e analisa", essas medianas são calculadas sobre o registro gravado.
 STATS_FILE   = "data/processed/record_stats.json"
@@ -228,6 +232,7 @@ def estatisticas_registro(df_record):
 
     stats = {
         'rr_ref':    float(np.median(rr)),
+        'rr_media':  float(np.mean(rr)),
         'amp_ref':   amp_mediana(sig),
         'n_batidas': int(len(pos)),
     }
@@ -267,7 +272,9 @@ def extrair_batimentos(df_record, record_name):
     # O RR relativo ao paciente inteiro (rr_ref) falha quando o ritmo muda ao
     # longo do registro; o batimento supraventricular é prematuro em relação
     # ao ritmo dos últimos segundos, não necessariamente ao do registro todo.
-    # A mediana resiste a ectópicos isolados dentro da janela.
+    # A mediana resiste a ectópicos isolados dentro da janela. A MÉDIA dos
+    # mesmos intervalos (rr_local_media) vai junto: quando os prematuros são
+    # maioria na janela, a mediana vira o RR deles e esconde a prematuridade.
     picos_rr = anotados['sample #'].to_numpy(dtype=np.int64)
     rr_todos = np.diff(picos_rr).astype(np.float64)      # rr_todos[i-1] = RR_pre do pico i
 
@@ -304,18 +311,20 @@ def extrair_batimentos(df_record, record_name):
         # intervalos antes do RR_pre do pico i: rr_todos[i-1-JANELA : i-1]
         anteriores = rr_todos[max(0, i - 1 - JANELA_RR_LOCAL): i - 1]
         rr_local = float(np.median(anteriores)) if len(anteriores) else float('nan')
+        rr_local_media = float(np.mean(anteriores)) if len(anteriores) else float('nan')
 
         resultados.append({
             'classe':   tipo_central,
             'segment':  seg,
             'record':   record_name,
             'rr_local': rr_local,
+            'rr_local_media': rr_local_media,
         })
 
     return resultados
 
 
-def salvar_segmento(seg, fpath, rr_local):
+def salvar_segmento(seg, fpath, rr_local, rr_local_media=float('nan')):
     """Grava o segmento no mesmo formato do DataFrame.to_csv(index=False),
     mas ~10x mais rápido (o to_csv era o gargalo com ~109 mil arquivos).
     tolist() devolve float/int do Python, cujo repr é o mesmo que o pandas usa.
@@ -327,9 +336,10 @@ def salvar_segmento(seg, fpath, rr_local):
     sm = seg['sample #'].tolist()
     tp = seg['type'].tolist()
     rl = repr(float(rr_local))
+    rm = repr(float(rr_local_media))
     with open(fpath, 'w', newline='') as f:
-        f.write('channel_0,channel_1,sample #,type,rr_local\n')
-        f.write(''.join(f'{c!r},{v!r},{s},{t},{rl}\n' for c, v, s, t in zip(ch, c1, sm, tp)))
+        f.write('channel_0,channel_1,sample #,type,rr_local,rr_local_media\n')
+        f.write(''.join(f'{c!r},{v!r},{s},{t},{rl},{rm}\n' for c, v, s, t in zip(ch, c1, sm, tp)))
 
 
 # =============================================================================
@@ -374,7 +384,7 @@ for rec_idx, (record_name, df_record) in enumerate(df.groupby('record', sort=Tru
         fname    = f"{cls}_beat_{n_global}_{record_name}.csv"
         fpath    = os.path.join(OUTPUT_DIR, cls, fname)
 
-        salvar_segmento(bat['segment'], fpath, bat['rr_local'])
+        salvar_segmento(bat['segment'], fpath, bat['rr_local'], bat['rr_local_media'])
 
         contadores[cls]          += 1
         count_neste_record[cls]  += 1
