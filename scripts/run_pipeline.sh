@@ -48,6 +48,34 @@ export SVDB_MAX_N="${SVDB_MAX_N:-500}"
 export SO_FIGURAS_V1="${SO_FIGURAS_V1:-0}"
 echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N} SO_FIGURAS_V1=${SO_FIGURAS_V1}"
 
+
+# ---------------------------------------------------------------- velocidade
+# Nada aqui muda o modelo nem os números: só evita refazer o que já foi feito.
+#   Cache de features (src/features/cache_features.py): se o código das etapas
+#     1-5 e os parâmetros acima são os mesmos de um run anterior, as features
+#     são lidas do dataset privado tcc-v2-cache no Kaggle (o CI anexa e
+#     atualiza) e as etapas 1-4 são puladas. USAR_CACHE=0 força a extração.
+#   FINAL=1 ("[final]" na mensagem do commit): run para o texto do TCC, com
+#     CNN1D e LSTM no benchmark (BENCH_DL=1). Nos runs de ajuste eles ficam
+#     de fora; KAN, XGBoost e RF rodam sempre.
+#   DIAGNOSTICO=auto: os diagnósticos que leem os batimentos (diag_qrs,
+#     plot_qrs, diag_v1, plot_v1) rodam só quando a extração roda (com o
+#     cache, sairiam iguais aos do run que gravou o cache); lopo_lr roda
+#     sempre. DIAGNOSTICO=1 desliga o cache e roda todos, inclusive huang_lr.
+#     DIAGNOSTICO=0 não roda nenhum.
+export FINAL="${FINAL:-0}"
+export BENCH_DL="${BENCH_DL:-$FINAL}"
+DIAGNOSTICO="${DIAGNOSTICO:-auto}"
+if [ "${SO_FIGURAS_V1}" = "1" ] || [ "${DIAGNOSTICO}" = "1" ]; then
+    export USAR_CACHE=0
+fi
+export USAR_CACHE="${USAR_CACHE:-1}"
+if python3 -m src.features.cache_features; then CACHE_HIT=1; else CACHE_HIT=0; fi
+echo "Velocidade: FINAL=${FINAL} BENCH_DL=${BENCH_DL} DIAGNOSTICO=${DIAGNOSTICO} USAR_CACHE=${USAR_CACHE} (cache encontrado: ${CACHE_HIT})"
+
+if [ "${CACHE_HIT}" = "1" ]; then
+echo "1-4/7 - Ingest, prepare, split e augment PULADOS: features no cache"
+else
 echo "1/7 - Ingest raw data"
 python3 scripts/wrap_ingest.py
 tempo "ingest"
@@ -78,18 +106,27 @@ echo "  treino final da fase 2 (24 pacientes = treino + validação)"
 AUG_INPUT=data/processed/train_full_orig AUG_OUTPUT=data/processed/split/train_full \
     python3 scripts/wrap_augment.py
 tempo "augment"
+fi
 
 echo "5/7 - Extract + build pipeline"
 python3 scripts/wrap_pipeline_kan.py
 tempo "extração de features"
 
-echo "5.5/7 - Diagnóstico das features de QRS, RR e V1"
-python3 -m src.analysis.diag_qrs
-python3 -m src.analysis.plot_qrs
-python3 -m src.analysis.diag_v1
-python3 -m src.analysis.plot_v1
-python3 -m src.analysis.lopo_lr
-python3 -m src.analysis.huang_lr
+echo "5.5/7 - Diagnóstico das features de QRS, RR e V1 (DIAGNOSTICO=${DIAGNOSTICO})"
+if [ "${DIAGNOSTICO}" != "0" ] && [ "${CACHE_HIT}" = "0" ]; then
+    python3 -m src.analysis.diag_qrs
+    python3 -m src.analysis.plot_qrs
+    python3 -m src.analysis.diag_v1
+    python3 -m src.analysis.plot_v1
+elif [ "${DIAGNOSTICO}" != "0" ]; then
+    echo "  diag_qrs, plot_qrs, diag_v1 e plot_v1 pulados (iguais aos do run que gravou o cache)"
+fi
+if [ "${DIAGNOSTICO}" != "0" ]; then
+    python3 -m src.analysis.lopo_lr
+fi
+if [ "${DIAGNOSTICO}" = "1" ]; then
+    python3 -m src.analysis.huang_lr
+fi
 tempo "diagnóstico"
 
 # Reprodutibilidade do KAN (ver configurar_determinismo em src/models/kan_treino.py)
@@ -105,7 +142,7 @@ python3 scripts/wrap_train.py
 tempo "fase 2 (treino final)"
 
 echo "=================================================="
-echo "6.5/7 - Treinar e Avaliar Benchmark (CNN1D, LSTM, RF, XGBoost)"
+echo "6.5/7 - Treinar e Avaliar Benchmark (RF, XGBoost; CNN1D e LSTM com BENCH_DL=1)"
 echo "=================================================="
 python3 -m src.models.benchmark
 tempo "benchmark"

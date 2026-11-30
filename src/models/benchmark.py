@@ -320,27 +320,36 @@ def main():
     t_inf_rf = time.time() - t0
     registrar_modelo("RandomForest", y_test, preds_rf, t_inf_rf, rf_path)
 
-    # --- 4.4 CNN1D ---
-    cnn = CNN1D(num_classes, input_length)
-    cnn, _, cnn_path = train_pytorch_model(cnn, X_train, y_train, X_val, y_val, "CNN1D")
+    # CNN1D e LSTM são a parte lenta do benchmark e só servem de referência
+    # na comparação final (não entram nas decisões de ajuste). BENCH_DL=1
+    # (runs finais: "[final]" na mensagem do commit) treina os dois; com 0 a
+    # comparação fica com KAN, XGBoost e Random Forest. Os modelos que rodam
+    # dão os mesmos números nos dois casos (CNN1D e LSTM vêm depois deles).
+    if os.environ.get("BENCH_DL", "1") == "1":
+        # --- 4.4 CNN1D ---
+        cnn = CNN1D(num_classes, input_length)
+        cnn, _, cnn_path = train_pytorch_model(cnn, X_train, y_train, X_val, y_val, "CNN1D")
     
-    t0 = time.time()
-    cnn.eval()
-    with torch.no_grad():
-        preds_cnn = inferencia_batches(cnn, X_test)
-    t_inf_cnn = time.time() - t0
-    registrar_modelo("CNN1D", y_test, preds_cnn, t_inf_cnn, cnn_path)
+        t0 = time.time()
+        cnn.eval()
+        with torch.no_grad():
+            preds_cnn = inferencia_batches(cnn, X_test)
+        t_inf_cnn = time.time() - t0
+        registrar_modelo("CNN1D", y_test, preds_cnn, t_inf_cnn, cnn_path)
 
-    # --- 4.5 LSTM ---
-    lstm = SimpleLSTM(num_classes, input_length)
-    lstm, _, lstm_path = train_pytorch_model(lstm, X_train, y_train, X_val, y_val, "LSTM")
+        # --- 4.5 LSTM ---
+        lstm = SimpleLSTM(num_classes, input_length)
+        lstm, _, lstm_path = train_pytorch_model(lstm, X_train, y_train, X_val, y_val, "LSTM")
 
-    t0 = time.time()
-    lstm.eval()
-    with torch.no_grad():
-        preds_lstm = inferencia_batches(lstm, X_test)
-    t_inf_lstm = time.time() - t0
-    registrar_modelo("LSTM", y_test, preds_lstm, t_inf_lstm, lstm_path)
+        t0 = time.time()
+        lstm.eval()
+        with torch.no_grad():
+            preds_lstm = inferencia_batches(lstm, X_test)
+        t_inf_lstm = time.time() - t0
+        registrar_modelo("LSTM", y_test, preds_lstm, t_inf_lstm, lstm_path)
+
+    else:
+        print("\n[CNN1D/LSTM] pulados (BENCH_DL=0); rodam nos runs finais.")
 
     # =============================================================================
     # 5. GERAÇÃO DOS PAINÉIS COMPARATIVOS (IDÊNTICO AO TEU CÓDIGO ORIGINAL)

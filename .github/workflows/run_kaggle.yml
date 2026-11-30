@@ -8,6 +8,11 @@ on:
       - '**.md'
       - '**.png'
   workflow_dispatch:      # permite rodar manualmente pela aba Actions, escolhendo a branch
+    inputs:
+      final:
+        description: 'Run final (CNN1D e LSTM no benchmark)'
+        type: boolean
+        default: false
 
 # Um notebook do Kaggle por branch: se chegar um push novo na mesma branch
 # enquanto o anterior ainda está sendo enviado, o envio antigo é cancelado.
@@ -33,11 +38,16 @@ jobs:
         env:
           BRANCH: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          MENSAGEM: ${{ github.event.head_commit.message }}
+          FINAL_MANUAL: ${{ inputs.final }}
         run: |
           python3 - <<'EOF'
           import json, os
           path = "notebooks/play.ipynb"
           branch, sha = os.environ["BRANCH"], os.environ["SHA"]
+          # "[final]" na mensagem do commit (ou a opção do disparo manual): run
+          # completo para o texto do TCC, com CNN1D e LSTM no benchmark.
+          final = "[final]" in os.environ.get("MENSAGEM", "").lower() or os.environ.get("FINAL_MANUAL") == "true"
           old = "git clone https://github.com/yurildss/tcc_v2.git /kaggle/working/tcc_v2"
           new = (f"git clone --branch '{branch}' --single-branch "
                  f"https://github.com/yurildss/tcc_v2.git /kaggle/working/tcc_v2 "
@@ -57,7 +67,7 @@ jobs:
           # A pasta data/ (~110 mil CSVs) é apagada para a saída ficar pequena.
           run_old = "!bash scripts/run_pipeline.sh"
           run_new = (
-              "!bash scripts/run_pipeline.sh; echo $? > /tmp/pipeline_rc\n"
+              f"!{'FINAL=1 ' if final else ''}bash scripts/run_pipeline.sh; echo $? > /tmp/pipeline_rc\n"
               "import shutil\n"
               "shutil.rmtree('data', ignore_errors=True)\n"
               "rc = int(open('/tmp/pipeline_rc').read())\n"
@@ -72,7 +82,7 @@ jobs:
                   trocas += 1
           assert trocas == 1, "Comando do pipeline não encontrado em play.ipynb"
           json.dump(nb, open(path, "w"), indent=1)
-          print(f"Kaggle vai rodar: branch={branch} commit={sha[:7]}")
+          print(f"Kaggle vai rodar: branch={branch} commit={sha[:7]} final={final}")
           EOF
 
       - name: Escolher o notebook do Kaggle (um por branch)
@@ -98,6 +108,27 @@ jobs:
           print(f"Notebook no Kaggle: https://www.kaggle.com/code/{meta['id']}")
           EOF
 
+      - name: Anexar o cache de features (dataset privado tcc-v2-cache)
+        run: |
+          python3 - <<'EOF'
+          import json, os, subprocess
+          path = "notebooks/kernel-metadata.json"
+          meta = json.load(open(path))
+          ds = meta["id"].split("/")[0] + "/tcc-v2-cache"
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"CACHE_DS={ds}\n")
+          r = subprocess.run(["kaggle", "datasets", "status", ds], capture_output=True, text=True)
+          status = (r.stdout + r.stderr).strip()
+          if r.returncode == 0 and "ready" in status.lower():
+              meta["dataset_sources"] = [ds]
+              json.dump(meta, open(path, "w"), indent=2)
+              print(f"Cache anexado ao notebook: {ds}")
+          else:
+              # Primeiro run (dataset ainda não existe) ou versão nova ainda em
+              # processamento: o pipeline extrai as features normalmente.
+              print(f"Cache não anexado ({status or 'sem resposta'}); o pipeline vai extrair as features.")
+          EOF
+
       - name: Enviar e Rodar o Notebook no Kaggle
         id: push
         run: |
@@ -112,6 +143,10 @@ jobs:
         if: always() && steps.push.outcome == 'success'
         run: kaggle kernels output "$KERNEL_ID" -p kaggle_output || echo "::warning::Não foi possível baixar a saída"
 
+      - name: Guardar as features novas no cache
+        if: always() && steps.push.outcome == 'success'
+        run: python3 .github/scripts/kaggle_cache.py kaggle_output "$CACHE_DS" || echo "::warning::Não foi possível atualizar o cache de features"
+
       - name: Resumo do run
         if: always() && steps.push.outcome == 'success'
         run: python3 .github/scripts/kaggle_summary.py kaggle_output "$KERNEL_ID" "${{ steps.wait.outcome }}"
@@ -121,6 +156,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kaggle-output
-          path: kaggle_output/
+          path: |
+            kaggle_output/
+            !kaggle_output/**/cache_out/**
           retention-days: 30
           if-no-files-found: warn

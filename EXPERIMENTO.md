@@ -29,11 +29,19 @@ explicação mais provável para o KAN achar só 7-9% dos R (XGBoost 57-59%).
   O log de caudas continua.
 - Comparação limpa com c999743 (KAN 71,4%): a única mudança em relação a
   ele são os escores fora da amostra.
+- Velocidade (commit seguinte; não muda nenhum número): cache das features
+  no dataset privado tcc-v2-cache do Kaggle; CNN1D e LSTM só nos runs com
+  "[final]" na mensagem do commit; diagnósticos que leem os batimentos só
+  quando a extração roda. Este run ainda extrai tudo (o cache não existe) e
+  cria o cache; os próximos que não mexem nas features pulam as etapas 1-4.
 
 **O que olhar no log:**
 - "mediana por classe": R no N×R e L no N×L, treino (dentro) × (fora) × teste.
 - KAN: R e L nas 8 classes; AAMI contra 92,4% / 71,4% (c999743).
 - Configuração escolhida na fase 1 e alarmes falsos de F.
+- "Features gravadas no cache" no log e "Novo no cache" no passo "Guardar as
+  features novas no cache" do GitHub Actions. CNN1D e LSTM não aparecem
+  (BENCH_DL=0).
 
 ## Histórico
 

@@ -12,11 +12,8 @@ import seaborn as sns
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.metrics import confusion_matrix, classification_report
 
-from concurrent.futures import ProcessPoolExecutor
-
 from src.models.kan_config import build_kan
 from src.features.extract import (
-    extract_from_file_com_janela,
     record_from_filename,
     extract_features,
     load_signal_with_structure,
@@ -24,63 +21,13 @@ from src.features.extract import (
     IDX_V1,
     N_FEATURES as N_EXTRAIDAS,
 )
+from src.features.cache_features import carregar_ou_extrair
 from src.features.huang import ProjetorHuang, NOMES as NOMES_HUANG
 
 # 63 extraídas do batimento + 3 escores de Huang (N×L, N×R, L×R)
 N_FEATURES = N_EXTRAIDAS + 3
 
 
-N_PROCESSOS = os.cpu_count() or 1
-
-
-def build_dataset(root_dir, fs=FS):
-    """Extrai as features de todos os batimentos de root_dir/<classe>/*.csv.
-
-    Usa todos os núcleos da CPU (ProcessPoolExecutor). A ordem é determinística
-    (classes e arquivos ordenados), então o resultado é igual ao sequencial.
-    """
-    X, y, recs, J = [], [], [], []
-    skipped = 0
-    erros = []
-
-    with ProcessPoolExecutor(max_workers=N_PROCESSOS) as pool:
-        for class_name in sorted(os.listdir(root_dir)):
-            class_path = os.path.join(root_dir, class_name)
-            if not os.path.isdir(class_path):
-                continue
-            arquivos = sorted(f for f in os.listdir(class_path) if f.endswith(".csv"))
-            tarefas  = [(os.path.join(class_path, f), fs) for f in arquivos]
-
-            loaded = 0
-            resultados = pool.map(extract_from_file_com_janela, tarefas, chunksize=64)
-            for nome, (feat, erro, jan) in zip(arquivos, resultados):
-                if feat is None:
-                    skipped += 1
-                    if len(erros) < 5:
-                        erros.append(erro)
-                    continue
-                X.append(feat)
-                J.append(jan)
-                y.append(class_name)
-                # paciente de origem; "aug" marca batimentos sintéticos
-                recs.append(record_from_filename(nome) + ("_aug" if "_aug_" in nome else ""))
-                loaded += 1
-            print(f"  {class_name}: {loaded} amostras")
-
-    if skipped > 0:
-        print(f"  (ignorados: {skipped} arquivos)")
-        for e in erros:
-            print(f"    ex.: {e}")
-
-    X = np.array(X, dtype=np.float32)
-    # Uma única linha com NaN/inf contamina todos os pesos do KAN no 1º batch.
-    # Só as features de V1 podem ser NaN (registro sem V1), e sempre todas juntas.
-    assert np.isfinite(X[:, :IDX_V1]).all(), (
-        f"{(~np.isfinite(X[:, :IDX_V1])).any(axis=1).sum()} amostras com features não finitas em {root_dir}"
-    )
-    sem_v1 = ~np.isfinite(X[:, IDX_V1:])
-    assert (sem_v1.all(axis=1) == sem_v1.any(axis=1)).all(), "features de V1 parcialmente NaN"
-    return X, np.array(y), np.array(recs), np.array(J, dtype=np.float32)
 
 
 # ---- Registros sem V1 (V2/V4/V5 no canal 1 e toda a SVDB): as features de
@@ -112,14 +59,15 @@ print("=" * 60)
 print("Carregando datasets...")
 print("=" * 60)
 
-print("Train (fase 1 — 20 pacientes):")
-X_train, y_train, r_train, J_train = build_dataset(os.path.join(DATASET_ROOT, "train"))
-print("Train final (fase 2 — 24 pacientes):")
-X_full,  y_full,  r_full,  J_full  = build_dataset(os.path.join(DATASET_ROOT, "train_full"))
-print("Val:")
-X_val,   y_val,   r_val,   J_val   = build_dataset(os.path.join(DATASET_ROOT, "val"))
-print("Test:")
-X_test,  y_test,  r_test,  J_test  = build_dataset(os.path.join(DATASET_ROOT, "test"))
+# Extração das features (ou leitura do cache, se o código que gera as
+# features e os parâmetros forem os mesmos de um run anterior; ver
+# src/features/cache_features.py)
+_c = carregar_ou_extrair(DATASET_ROOT)
+X_train, y_train, r_train, J_train = _c["train"]
+X_full,  y_full,  r_full,  J_full  = _c["train_full"]
+X_val,   y_val,   r_val,   J_val   = _c["val"]
+X_test,  y_test,  r_test,  J_test  = _c["test"]
+del _c
 
 # ---- Escores de Huang: um projetor por fase, ajustado só nos batimentos
 #      ORIGINAIS (sem sintéticos) dos pacientes de treino daquela fase.

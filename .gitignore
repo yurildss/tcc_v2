@@ -31,3 +31,7 @@ __pycache__/
 *.egg-info/
 .ipynb_checkpoints/
 
+
+# cache de features (src/features/cache_features.py, .github/scripts/kaggle_cache.py)
+cache_out/
+cache_ds/
