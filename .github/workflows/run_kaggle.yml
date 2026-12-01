@@ -151,6 +151,20 @@ jobs:
         if: always() && steps.push.outcome == 'success'
         run: python3 .github/scripts/kaggle_summary.py kaggle_output "$KERNEL_ID" "${{ steps.wait.outcome }}"
 
+      - name: Log do Kaggle no log do job
+        if: always() && steps.push.outcome == 'success'
+        # Copia o log do Kaggle (sem as linhas repetitivas do download) para o
+        # log deste job, que dá para ler pela API do GitHub (gh run view --log)
+        # sem baixar o artefato.
+        run: |
+          if [ -f kaggle_output/kaggle_log.txt ]; then
+            grep -v -e "Generating record list" -e "Generating list of all files" \
+                    -e "Processando registro" -e "_labeled.csv criado" \
+                    kaggle_output/kaggle_log.txt || true
+          else
+            echo "kaggle_log.txt não encontrado"
+          fi
+
       - name: Anexar resultados ao run
         if: always() && steps.push.outcome == 'success'
         uses: actions/upload-artifact@v4
