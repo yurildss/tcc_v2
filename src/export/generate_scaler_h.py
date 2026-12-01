@@ -7,7 +7,8 @@
 import os
 
 # Nomes das 66 features: 63 de src/features/extract.py + 3 escores de Huang
-# (src/features/huang.py, acrescentados em src/models/pipeline_kan.py)
+# (src/features/huang.py, acrescentados em src/models/pipeline_kan.py). Com
+# USAR_HUANG=0 o scaler tem só as 63 primeiras (os escores são as últimas).
 FEATURE_NAMES = [
     # Bloco 1 — RR Intervals [0-4]
     "RR_pre / RR medio do paciente",
@@ -99,8 +100,9 @@ def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/s
     num_features = len(means)
     class_names  = list(encoder.classes_)
     num_classes  = len(class_names)
-    assert num_features == len(FEATURE_NAMES), (
-        f"scaler tem {num_features} features, esperado {len(FEATURE_NAMES)}")
+    assert num_features in (len(FEATURE_NAMES) - 3, len(FEATURE_NAMES)), (
+        f"scaler tem {num_features} features, esperado {len(FEATURE_NAMES) - 3} ou {len(FEATURE_NAMES)}")
+    nomes = FEATURE_NAMES[:num_features]
 
     class_map = ", ".join(f"{i}={c}" for i, c in enumerate(class_names))
     lines = [
@@ -118,17 +120,17 @@ def generate_scaler_h(scaler, encoder, output_path="firmware/generated_headers/s
         "",
         "const float SCALER_MEAN[] = {",
     ]
-    lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(means, FEATURE_NAMES))]
+    lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(means, nomes))]
     lines += ["};", "", "const float SCALER_STD[] = {"]
-    lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(stds, FEATURE_NAMES))]
+    lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(stds, nomes))]
     lines += ["};", ""]
     # Corte das caudas aplicado DEPOIS da padronização (pipeline_kan.py):
     # x = clamp((x - MEAN) / STD, CLIP_LO, CLIP_HI)
     if hasattr(scaler, "clip_lo_"):
         lines += ["#define SCALER_TEM_CLIP 1", "const float SCALER_CLIP_LO[] = {"]
-        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_lo_, FEATURE_NAMES))]
+        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_lo_, nomes))]
         lines += ["};", "", "const float SCALER_CLIP_HI[] = {"]
-        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_hi_, FEATURE_NAMES))]
+        lines += [f"    {v:.8f}f,  // [{i:2d}] {n}" for i, (v, n) in enumerate(zip(scaler.clip_hi_, nomes))]
         lines += ["};", ""]
     lines += ["#endif // SCALER_H", ""]
 

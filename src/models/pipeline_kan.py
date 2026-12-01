@@ -24,8 +24,12 @@ from src.features.extract import (
 from src.features.cache_features import carregar_ou_extrair
 from src.features.huang import ProjetorHuang, NOMES as NOMES_HUANG
 
-# 63 extraídas do batimento + 3 escores de Huang (N×L, N×R, L×R)
-N_FEATURES = N_EXTRAIDAS + 3
+# 63 extraídas do batimento + 3 escores de Huang (N×L, N×R, L×R), que vêm de
+# Huang et al. (2014, BioMed Eng OnLine 13:72). USAR_HUANG=0 tira os escores:
+# o KAN fica só com as 63 features (run de ba628c79a em diante: os escores não
+# trouxeram L/R de forma confiável e fora da amostra saem invertidos no treino).
+USAR_HUANG = os.environ.get("USAR_HUANG", "1") == "1"
+N_FEATURES = N_EXTRAIDAS + (3 if USAR_HUANG else 0)
 
 
 
@@ -125,22 +129,29 @@ def relatar_escores(S_in, S_oof, y_tr, S_te, y_te):
         print(f"  {nome_c:<26}{med(S_in, y_tr)} | {med(S_oof, y_tr)} | {med(S_te, y_te)}")
 
 
-print("\nEscores de Huang (N×L, N×R, L×R):")
-huang_sel  = ajustar_huang(J_train, y_train, r_train, "fase 1, 20 pacientes")
-huang_full = ajustar_huang(J_full,  y_full,  r_full,  "fase 2, 24 pacientes")
-S_train = escores_fora_da_amostra(J_train, y_train, r_train, huang_sel,  "fase 1")
-S_full  = escores_fora_da_amostra(J_full,  y_full,  r_full,  huang_full, "fase 2")
-S_test  = huang_full.escores(J_test)
-relatar_escores(huang_full.escores(J_full), S_full, y_full, S_test, y_test)
-X_val_h1   = np.hstack([X_val, huang_sel.escores(J_val)])      # validação da fase 1
-X_train    = np.hstack([X_train, S_train])
-X_full     = np.hstack([X_full,  S_full])
-X_val      = np.hstack([X_val,   huang_full.escores(J_val)])
-X_test     = np.hstack([X_test,  S_test])
-print(f"  sem canal 1 (escores = mediana do treino): treino {np.mean(~np.isfinite(X_full[:, -1])):.1%}"
-      f" | teste {np.mean(~np.isfinite(X_test[:, -1])):.1%}")
 os.makedirs("firmware/generated_headers", exist_ok=True)
-np.savez("firmware/generated_headers/huang_proj.npz", W=huang_full.W, b=huang_full.b)
+if USAR_HUANG:
+    print("\nEscores de Huang (N×L, N×R, L×R):")
+    huang_sel  = ajustar_huang(J_train, y_train, r_train, "fase 1, 20 pacientes")
+    huang_full = ajustar_huang(J_full,  y_full,  r_full,  "fase 2, 24 pacientes")
+    S_train = escores_fora_da_amostra(J_train, y_train, r_train, huang_sel,  "fase 1")
+    S_full  = escores_fora_da_amostra(J_full,  y_full,  r_full,  huang_full, "fase 2")
+    S_test  = huang_full.escores(J_test)
+    relatar_escores(huang_full.escores(J_full), S_full, y_full, S_test, y_test)
+    X_val_h1   = np.hstack([X_val, huang_sel.escores(J_val)])      # validação da fase 1
+    X_train    = np.hstack([X_train, S_train])
+    X_full     = np.hstack([X_full,  S_full])
+    X_val      = np.hstack([X_val,   huang_full.escores(J_val)])
+    X_test     = np.hstack([X_test,  S_test])
+    print(f"  sem canal 1 (escores = mediana do treino): treino {np.mean(~np.isfinite(X_full[:, -1])):.1%}"
+          f" | teste {np.mean(~np.isfinite(X_test[:, -1])):.1%}")
+    np.savez("firmware/generated_headers/huang_proj.npz", W=huang_full.W, b=huang_full.b)
+else:
+    print("\nEscores de Huang DESLIGADOS (USAR_HUANG=0): o KAN usa só as "
+          f"{N_EXTRAIDAS} features extraídas do batimento.")
+    X_val_h1 = X_val                 # validação da fase 1 (sem escores)
+    if os.path.exists("firmware/generated_headers/huang_proj.npz"):
+        os.remove("firmware/generated_headers/huang_proj.npz")
 
 print(f"\nTreino fase 1 : {X_train.shape[0]:>6} amostras | {X_train.shape[1]} features")
 print(f"Treino final  : {X_full.shape[0]:>6} amostras")

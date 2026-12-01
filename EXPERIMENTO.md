@@ -9,30 +9,37 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (patch de velocidade sobre ba628c79a)
-**Título:** Runs mais rápidos (cache das features), sem mudar nenhum número
+**Branch:** correcoes-consolidadas (sobre o patch de velocidade)
+**Título:** KAN sem os escores de Huang (63 features)
 
-**Objetivo:** conferir no Kaggle que o patch de velocidade não muda nada e
-criar o cache das features. O modelo e as features são os mesmos do run
-anterior (ba628c79a, escores de Huang fora da amostra).
+**Objetivo:** medir quanto os 3 escores de Huang et al. (2014, BioMed Eng
+OnLine 13:72) ajudam no AAMI. Eles entraram para L e R e não entregaram
+(ba628c79a: fora da amostra saem invertidos no treino; L 0%, R instável), e
+deixam o método mais difícil de defender (empilhamento, parte da decisão
+vinda de classificadores de outro artigo).
 
-**O que muda em relação ao run anterior (ba628c79a):**
-- Cache das features no dataset privado tcc-v2-cache do Kaggle (o CI cria e
-  atualiza). Este run ainda extrai tudo e grava o cache; os próximos que não
-  mexem nas features pulam ingest, prepare, split, augment e extração.
-- CNN1D e LSTM só nos runs com "[final]" na mensagem do commit.
-- huang_lr só com DIAGNOSTICO=1; diag_qrs, plot_qrs, diag_v1 e plot_v1 só
-  quando a extração roda; lopo_lr sempre.
+**O que muda em relação a ba628c79a:**
+- USAR_HUANG=0: o KAN, o XGBoost e o RF usam só as 63 features extraídas do
+  batimento. Nada mais muda (features, augment, configurações, épocas).
+- Velocidade: se o cache das features já existir, as etapas 1-4 são puladas;
+  se não, este run extrai tudo e cria o cache. CNN1D e LSTM não rodam.
+
+**Regra de decisão (definida ANTES do run; o teste não decide):**
+- Comparar o macro-F1 AAMI da VALIDAÇÃO na fase 1, configuração por
+  configuração, com o run com Huang (ba628c79a): base 77,4 | menor (16-8)
+  78,4 | grid 3 75,1 | regularização forte 77,6 | sem entropia 77,5 | sem
+  pesos de FN 76,7.
+- Se a melhor configuração sem Huang ficar a até 2 pontos de 78,4% (>= 76,4%,
+  a mesma tolerância do desempate da fase 1), os escores saem de vez: modelo
+  mais simples e sem a questão do empilhamento.
+- Se ficar abaixo de 76,4%, os escores ficam (fora da amostra) e o texto
+  explica por quê.
 
 **O que olhar no log:**
-- Números IGUAIS aos de ba628c79a (se o Kaggle não trocou versões de
-  bibliotecas): impressão digital da fase 1 (base) 0.6837251190 e da fase 2
-  0.8404747166; KAN AAMI 93,4% / 70,7%; XGBoost 95,4% / 77,0%; RF 93,8% /
-  77,8%.
-- "Features gravadas no cache" no log e "Novo no cache" no passo "Guardar as
-  features novas no cache" do GitHub Actions.
-- Tempo: ~17 min a menos (sem huang_lr, CNN1D e LSTM). O run seguinte, com o
-  cache, deve levar ~75-80 min, dos quais ~60 são a fase 1.
+- "Escores de Huang DESLIGADOS" e 63 features.
+- Tabela da fase 1 contra os números acima.
+- Teste (só para registro): KAN AAMI contra 93,4% / 70,7%; XGBoost contra
+  95,4% / 77,0%.
 
 ## Histórico
 

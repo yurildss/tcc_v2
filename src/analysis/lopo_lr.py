@@ -13,7 +13,7 @@
 #   deixa um paciente de L/R de fora (109, 207, 118, 124), treina um XGBoost
 #   com todo o resto (inclusive SVDB e os sintéticos dos outros pacientes) e
 #   mede quanto do L/R desse paciente ele reconhece. Três conjuntos de features:
-#     todas       — as 66 do pipeline
+#     todas       — as do pipeline (66, ou 63 com USAR_HUANG=0)
 #     absolutas   — só as que não dependem das referências do paciente
 #                   (larguras em s, RR em s, razões e formas sem escala, V1 sem
 #                   amplitude)
@@ -42,10 +42,15 @@ RELATIVAS = [0, 1,                     # RR / rr_ref
              41, 42,                   # onda P relativa a amp_ref
              46, 47, 48,               # RR / RR local, RR local / RR médio
              52, 53, 54, 57,           # V1 / amp_ref_1
-             63, 64, 65]               # escores de Huang (janelas z-score)
-N_TOTAL   = 66
-ABSOLUTAS = [i for i in range(N_TOTAL) if i not in RELATIVAS]
-CONJUNTOS = {"todas": list(range(N_TOTAL)), "absolutas": ABSOLUTAS, "relativas": RELATIVAS}
+             63, 64, 65]               # escores de Huang (só com USAR_HUANG=1)
+
+
+def conjuntos(n_total):
+    """66 features com os escores de Huang, 63 sem (USAR_HUANG=0)."""
+    assert n_total in (63, 66), f"esperado 63 ou 66 features, veio {n_total}"
+    rel = [i for i in RELATIVAS if i < n_total]
+    absol = [i for i in range(n_total) if i not in rel]
+    return {"todas": list(range(n_total)), "absolutas": absol, "relativas": rel}
 
 # paciente deixado de fora -> classes dele que interessam
 DOBRAS = {"109": ["L"], "207": ["L", "R"], "118": ["R"], "124": ["R"]}
@@ -58,11 +63,12 @@ def main():
     r = np.load(os.path.join(SPLIT_DIR, "r_train.npy"))
     pac = np.array([str(s).split("_")[0] for s in r])     # sintético conta como o paciente de origem
     orig = np.array([not str(s).endswith("_aug") for s in r])
-    assert X.shape[1] == N_TOTAL, f"esperado {N_TOTAL} features, veio {X.shape[1]}"
+    CONJUNTOS = conjuntos(X.shape[1])
 
     print("=" * 92)
     print("LEAVE-ONE-PATIENT-OUT nos pacientes de TREINO com L/R (XGBoost; o teste não é usado)")
-    print(f"absolutas: {len(ABSOLUTAS)} features | relativas ao paciente: {len(RELATIVAS)} features")
+    print(f"{X.shape[1]} features | absolutas: {len(CONJUNTOS['absolutas'])} | "
+          f"relativas ao paciente: {len(CONJUNTOS['relativas'])}")
     print("=" * 92)
     print(f"{'fora':<6}{'classe':<7}{'n':>6}  " + "".join(f"{k:>12}" for k in CONJUNTOS)
           + "   para onde vão (todas | absolutas)")

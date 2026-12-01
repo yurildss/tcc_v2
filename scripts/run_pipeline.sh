@@ -43,10 +43,14 @@ export EXTRA_DB="${EXTRA_DB-svdb}"
 export HARMONIZAR_BANDA="${HARMONIZAR_BANDA:-0}"
 export FRAC_EXTRA="${FRAC_EXTRA:-0.5}"
 export SVDB_MAX_N="${SVDB_MAX_N:-500}"
+# USAR_HUANG=0         -> sem os 3 escores de Huang et al. (2014): o KAN usa só
+#   as 63 features extraídas do batimento (USAR_HUANG=1 volta aos 66). Não
+#   mexe no cache das features: os escores são calculados depois da extração.
+export USAR_HUANG="${USAR_HUANG:-0}"
 # SO_FIGURAS_V1=1 -> roda só ingest + prepare + figuras de V1 e para (~25 min).
 #   Para diagnóstico de dados, sem treinar nada. Volte para 0 no run seguinte.
 export SO_FIGURAS_V1="${SO_FIGURAS_V1:-0}"
-echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N} SO_FIGURAS_V1=${SO_FIGURAS_V1}"
+echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} FRAC_EXTRA=${FRAC_EXTRA} SVDB_MAX_N=${SVDB_MAX_N} USAR_HUANG=${USAR_HUANG} SO_FIGURAS_V1=${SO_FIGURAS_V1}"
 
 
 # ---------------------------------------------------------------- velocidade
