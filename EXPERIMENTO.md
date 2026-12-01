@@ -9,39 +9,30 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (sobre fcd18667e)
-**Título:** Ajuste do logit de F escolhido na validação (só registro)
-
-**Objetivo:** atacar os alarmes falsos de F do KAN (1.006 no teste; +P de F
-22,4%). O run fcd18667e mostrou que mudar a regra da fase 1 não adianta: a
-validação vê os falsos F (120 a 414 por configuração, para 16 F verdadeiros),
-mas a configuração escolhida ("menor 16-8", 120) já é a que tem menos. A
-causa é o ponto de operação: o treino tem F em ~7% dos batimentos (4.000 de
-56.075, quase todos do augment), a validação em 0,2% e o teste em 0,8%, e o
-KAN aprende a prever F demais. Somar b <= 0 ao logit de F move o limiar de
-decisão; no ESP32 isso é somar b ao node_bias da saída F (exato, custo zero).
-
-**O que muda em relação a fcd18667e:**
-- Fase 1: depois da escolha, b é escolhido na VALIDAÇÃO com o modelo da
-  configuração e da época escolhidas, em {0; -0,5; -1; -1,5; -2; -3; -4; -6}:
-  o maior macro-F1 AAMI com N, S, V e F (empate: o menor |b|). Vai para o
-  kan_config.json como "ajuste_logit_F", com a tabela no log.
-- Benchmark: linha extra "KAN F-aj" = o mesmo KAN com o logit de F + b. O KAN
-  principal, a exportação e todos os outros números continuam iguais.
-- Log da fase 1: falsos F a cada 10 épocas.
-
-**Regra de adoção (definida ANTES do run; o teste não decide):** o ajuste
-entra no KAN principal (e no node_bias exportado) se, na validação, b != 0
-e o macro-F1 AAMI com N, S, V e F subir pelo menos 2 pontos. Senão, sai.
-
-**O que olhar no log:**
-- Tabela "Ajuste do logit de F na validação" e o b escolhido.
-- Números IGUAIS a fcd18667e no resto: impressões digitais (fase 1 base
-  0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% / 70,7%,
-  XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%.
-- "KAN F-aj" no AAMI sem marcapasso: falsos F, +P e Se de F (só registro).
+Nenhum run pendente. O ajuste do logit de F não foi adotado (regra abaixo,
+no histórico). Decisões em aberto:
+- A validação (4 pacientes) quase não tem F: 16 batimentos, e o KAN acha só 1
+  deles mesmo sem ajuste. Nada sobre o F pode ser decidido nela sem olhar o
+  teste. A saída seria validação cruzada por paciente no DS1 (a maior parte
+  dos F do DS1 é do 208), mais cara que a fase 1 atual.
+- Fixar o wfdb no requirements.txt: o Kaggle instala a versão mais nova a
+  cada run, e uma versão nova muda a chave do cache (aconteceu em e8641ac86).
+  Fixar custa uma extração a mais, uma vez.
+- A linha "KAN F-aj" continua no benchmark só como registro.
 
 ## Histórico
+
+- **Ajuste do logit de F escolhido na validação (só registro)** — commit
+  e8641ac86. Regra definida antes do run: adota se b != 0 e o macro-F1 AAMI
+  de 4 classes na validação subir >= 2 pontos. Validação: b = -1,0 e
+  59,9% -> 60,1% (+0,2). NÃO adotado. A validação não mede o F: sem ajuste o
+  KAN acha 1 dos 16 F (Se 6,2%), então só os falsos F mudam (120 -> 65 com
+  b = -1). Teste (só registro, não decide): KAN F-aj 94,1% / 72,8% (F
+  68,0/31,2; 582 falsos F, antes 1.006) contra 93,4% / 70,7%. O resto saiu
+  idêntico a fcd18667e (7 impressões digitais, fase 1, KAN, XGBoost, RF).
+  Cache: o wfdb passou de 5.11.0 para 5.12.0 no Kaggle, a chave mudou
+  (d68c27507738c68f) e a extração rodou de novo, com as mesmas features.
+  132 min (extração completa; fase 1 70).
 
 - **Escores de Huang de volta + falsos F na fase 1** — commits 5380060f0 e
   fcd18667e (CI: log do Kaggle no log do job). Conferência do cache: features
