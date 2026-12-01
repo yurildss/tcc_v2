@@ -193,9 +193,12 @@ def construir_perda(cfg, num_classes):
 
 
 def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
-                seed=0, imprimir_cada=10, prefixo=""):
+                seed=0, imprimir_cada=10, prefixo="", ao_fim_da_epoca=None):
     """Treina um KAN. Com X_val: guarda o estado da época de maior macro-F1
     AAMI na validação. Sem X_val: devolve o estado da última época.
+    ao_fim_da_epoca(ep, model): chamada no fim de cada época, com o modelo em
+    modo de avaliação (a validação cruzada guarda as previsões fora da amostra
+    aqui); não muda o treino.
 
     Retorna dict com model (no estado escolhido), best_epoch, best_f1, history.
     """
@@ -263,6 +266,8 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             hist["val_falsos_F"].append(int(np.sum((nomes[pv.numpy()] == "F") & (y_val_nomes != "F"))))
             sched.step(v_f1)
             estados.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+        if ao_fim_da_epoca is not None:
+            ao_fim_da_epoca(ep, model)
         if ep == 1:
             print(f"{prefixo}      [impressão digital] loss época 1 = {soma / nb:.10f}", flush=True)
         if imprimir_cada and (ep == 1 or ep % imprimir_cada == 0 or ep == epocas):

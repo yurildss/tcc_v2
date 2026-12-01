@@ -143,9 +143,18 @@ tempo "diagnóstico"
 # Reprodutibilidade do KAN (ver configurar_determinismo em src/models/kan_treino.py)
 export KAN_THREADS="${KAN_THREADS:-4}"
 export OMP_NUM_THREADS="${KAN_THREADS}" MKL_NUM_THREADS="${KAN_THREADS}" MKL_CBWR="${MKL_CBWR:-COMPATIBLE}"
-echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
+# SELECAO=cv (padrão): fase 1 por validação cruzada nos 24 pacientes de treino
+#   (src/models/cv_kan.py; escolhe configuração, épocas e o ajuste dos logits
+#   de S e F). SELECAO=val: a fase 1 antiga, nos 4 pacientes de validação.
+SELECAO="${SELECAO:-cv}"
 rm -f firmware/generated_headers/kan_config.json
-python3 -m src.models.selecao_kan
+if [ "${SELECAO}" = "cv" ]; then
+    echo "6a/7 - FASE 1: escolha do KAN por validação cruzada (5 grupos de pacientes)"
+    python3 -m src.models.cv_kan
+else
+    echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
+    python3 -m src.models.selecao_kan
+fi
 tempo "fase 1 (seleção)"
 
 echo "6b/7 - FASE 2: treino final do KAN com os 24 pacientes"

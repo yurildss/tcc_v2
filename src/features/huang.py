@@ -32,6 +32,23 @@ W1, W2, C_SVM = 0.03, 0.6, 0.1      # parâmetros do artigo para 2 derivações
 NOMES = ["Huang N x L (centroide)", "Huang N x R (ICA + LDA)", "Huang L x R (SVM linear)"]
 
 
+def grupos_de_pacientes(y, r, n_grupos):
+    """Grupos de pacientes usados nos escores fora da amostra (pipeline_kan) e
+    na validação cruzada da fase 1 (cv_kan), para que os dois usem a MESMA
+    divisão. Pacientes de L/R primeiro, um por grupo, para que o complemento de
+    cada grupo ainda tenha L e R; os demais em rodízio, em ordem.
+    y: rótulo de cada linha (texto); r: registro ('<paciente>_...'; os
+    batimentos sintéticos terminam em '_aug' e vão com o paciente de origem).
+    Devolve (grupo por paciente, grupo de cada linha, linha original?, paciente
+    de cada linha, pacientes de L/R)."""
+    orig = np.array([not str(x).endswith("_aug") for x in r])
+    pac = np.array([str(x).split("_")[0] for x in r])
+    lr = sorted(set(pac[orig & np.isin(y, ["L", "R"])]))
+    resto = sorted(set(pac) - set(lr))
+    grupo = {p: i % n_grupos for i, p in enumerate(lr + resto)}
+    return grupo, np.array([grupo[p] for p in pac]), orig, pac, lr
+
+
 def _amostra_ica(rec, y, rng):
     """10 N por registro com N, 100 L por registro com L, 80 R por registro com R."""
     idx = []

@@ -22,7 +22,7 @@ from src.features.extract import (
     N_FEATURES as N_EXTRAIDAS,
 )
 from src.features.cache_features import carregar_ou_extrair
-from src.features.huang import ProjetorHuang, NOMES as NOMES_HUANG
+from src.features.huang import ProjetorHuang, NOMES as NOMES_HUANG, grupos_de_pacientes
 
 # 63 extraídas do batimento + 3 escores de Huang (N×L, N×R, L×R), que vêm de
 # Huang et al. (2014, BioMed Eng OnLine 13:72). USAR_HUANG=0 tira os escores:
@@ -96,14 +96,8 @@ N_GRUPOS_HUANG = 5
 
 
 def escores_fora_da_amostra(J, y, r, proj_todos, nome):
-    orig = np.array([not str(x).endswith("_aug") for x in r])
-    pac  = np.array([str(x).split("_")[0] for x in r])
-    # pacientes de L/R primeiro, um por grupo, para que o complemento de cada
-    # grupo ainda tenha L e R; os demais em rodízio
-    lr = sorted(set(pac[orig & np.isin(y, ["L", "R"])]))
-    resto = sorted(set(pac) - set(lr))
-    grupo = {p: i % N_GRUPOS_HUANG for i, p in enumerate(lr + resto)}
-    g = np.array([grupo[p] for p in pac])
+    # mesma divisão da validação cruzada da fase 1 (src/models/cv_kan.py)
+    grupo, g, orig, pac, lr = grupos_de_pacientes(y, r, N_GRUPOS_HUANG)
     out = np.full((len(J), 3), np.nan)
     for k in range(N_GRUPOS_HUANG):
         dentro = g == k

@@ -12,8 +12,12 @@
 # Saída: tabela por semente + média e desvio padrão, e
 #        benchmark_resultados/sementes_kan.csv
 #
-# O XGBoost não entra: sem subamostragem, ele dá o mesmo modelo com qualquer
-# semente. O "KAN F-aj" (logit de F + b da fase 1) entra só como registro.
+# O "KAN aj" (logits de S e F + b_S e b_F da fase 1) aparece ao lado.
+#
+# Para comparar a variação: o Random Forest do benchmark com random_state
+# 42 + semente, e um XGBoost com subamostragem (subsample e colsample 0,8; o do
+# benchmark não tem aleatoriedade e dá sempre o mesmo modelo) com a semente.
+# SEMENTES_ARVORES=0 desliga essa parte (~3 min).
 # =============================================================================
 import os
 import time
@@ -57,10 +61,11 @@ def main():
     y_test = np.load(os.path.join(SPLIT_DIR, "y_test.npy"))
     r_test = np.load(os.path.join(SPLIT_DIR, "r_test.npy"))
     cfg = carregar_config()
+    b_S = float(cfg.get("ajuste_logit_S", 0.0))
     b_F = float(cfg.get("ajuste_logit_F", 0.0))
-    iF = int(np.where(nomes == "F")[0][0])
+    iA, iF = int(np.where(nomes == "A")[0][0]), int(np.where(nomes == "F")[0][0])
     print(f"Sementes {sementes} | configuração '{cfg['nome']}' | {cfg['epocas']} épocas | "
-          f"ajuste do logit de F (registro): {b_F:+.1f}")
+          f"ajuste dos logits (KAN aj): S {b_S:+.1f}, F {b_F:+.1f}")
 
     linhas = []
     for s in sementes:
@@ -79,12 +84,13 @@ def main():
             logits = model(X_test).numpy()
         m = metricas(nomes, y_test, logits, r_test)
         lg = logits.copy()
+        lg[:, iA] += b_S
         lg[:, iF] += b_F
         m_aj = metricas(nomes, y_test, lg, r_test)
         linhas.append({"semente": s, "origem": origem, **m,
-                       "macro_f1_Faj": m_aj["macro_f1"], "+P_F_Faj": m_aj["+P_F"],
-                       "falsos_F_Faj": m_aj["falsos_F"], "min": (time.time() - t0) / 60})
-        print(f"[semente {s}] AAMI {m['acc']:.1f}% / {m['macro_f1']:.1f}% | F-aj {m_aj['macro_f1']:.1f}% "
+                       "macro_f1_aj": m_aj["macro_f1"], "Se_S_aj": m_aj["Se_S"], "+P_F_aj": m_aj["+P_F"],
+                       "falsos_F_aj": m_aj["falsos_F"], "min": (time.time() - t0) / 60})
+        print(f"[semente {s}] AAMI {m['acc']:.1f}% / {m['macro_f1']:.1f}% | KAN aj {m_aj['macro_f1']:.1f}% "
               f"| {(time.time() - t0) / 60:.1f} min")
 
     tab = pd.DataFrame(linhas)
@@ -93,7 +99,7 @@ def main():
 
     col = [("acc", "Acc"), ("macro_f1", "F1-mac"), ("Se_S", "Se S"), ("+P_S", "+P S"),
            ("Se_V", "Se V"), ("+P_V", "+P V"), ("Se_F", "Se F"), ("+P_F", "+P F"),
-           ("falsos_F", "falsos F"), ("Se_L", "Se L"), ("Se_R", "Se R"), ("macro_f1_Faj", "F1 F-aj")]
+           ("falsos_F", "falsos F"), ("Se_L", "Se L"), ("Se_R", "Se R"), ("macro_f1_aj", "F1 aj")]
     print("\n" + "=" * 118)
     print(f"KAN — VARIAÇÃO ENTRE SEMENTES ({len(sementes)} sementes) — teste, AAMI sem marcapasso "
           "(Se L e Se R: 8 classes)")
@@ -107,6 +113,34 @@ def main():
     print(f"{'desvio':<10}" + "".join(f"{tab[c].std(ddof=1):>9.1f}" for c, _ in col))
     print(f"{'mín-máx':<10}" + "".join(f"{tab[c].min():>4.0f}-{tab[c].max():<4.0f}" for c, _ in col))
     print(f"\nA semente 0 é o modelo principal (exportado). Tabela salva em {SAIDA_CSV}")
+
+    if os.environ.get("SEMENTES_ARVORES", "1") == "1":
+        arvores(sementes, X.numpy(), y.numpy(), X_test.numpy(), y_test, r_test, nomes, tab)
+
+
+def arvores(sementes, X, y, X_test, y_test, r_test, nomes, tab_kan):
+    from sklearn.ensemble import RandomForestClassifier
+    from xgboost import XGBClassifier
+    modelos = {
+        "RandomForest": lambda s: RandomForestClassifier(n_estimators=100, max_depth=10, n_jobs=-1,
+                                                         random_state=42 + s),
+        "XGBoost sub.": lambda s: XGBClassifier(n_estimators=100, max_depth=5, tree_method="hist",
+                                                subsample=0.8, colsample_bytree=0.8, random_state=s),
+    }
+    res = {"KAN": tab_kan["macro_f1"].tolist()}
+    for nome, fazer in modelos.items():
+        res[nome] = []
+        for s in sementes:
+            m = fazer(s).fit(X, y)
+            prob = m.predict_proba(X_test)
+            res[nome].append(metricas(nomes, y_test, prob, r_test)["macro_f1"])
+    print("\nVARIAÇÃO ENTRE SEMENTES — macro-F1 AAMI sem marcapasso no teste (mesmos dados de treino)")
+    print(f"{'modelo':<16}{'média':>8}{'desvio':>8}{'mín':>7}{'máx':>7}   por semente")
+    for nome, v in res.items():
+        v = np.array(v)
+        print(f"{nome:<16}{v.mean():>8.1f}{v.std(ddof=1):>8.1f}{v.min():>7.1f}{v.max():>7.1f}   "
+              + " ".join(f"{x:.1f}" for x in v))
+    print("XGBoost sub. = XGBoost com subamostragem (o do benchmark não tem aleatoriedade).")
 
 
 if __name__ == "__main__":

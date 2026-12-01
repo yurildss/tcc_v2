@@ -9,9 +9,47 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run pendente. Próximo passo a decidir com o Yuri: validação cruzada
-por paciente no DS1 (seleção e ponto de operação de S e F) e redução da
-variação entre sementes.
+**Branch:** correcoes-consolidadas (sobre 359fe3360)
+**Título:** Fase 1 por validação cruzada por paciente + ponto de operação de S e F
+
+**Objetivo:** escolher o KAN sem depender de 4 pacientes de validação (196 S,
+16 F, uma semente). Com 5 sementes o KAN deu 65,7 ± 4,0 e a semente 0 foi a
+melhor das cinco: escolher numa validação pequena com uma semente favorece o
+que deu sorte. Agora cada um dos 24 pacientes de treino é avaliado por um
+modelo que não o viu, e a escolha usa as previsões deles juntas.
+
+**O que muda em relação a 359fe3360:**
+- Fase 1 = src/models/cv_kan.py (SELECAO=cv). 5 grupos de pacientes, os
+  mesmos dos escores de Huang fora da amostra; o grupo de fora sai inteiro do
+  treino (originais e sintéticos, MIT-BIH e SVDB); avaliação nos batimentos
+  originais do MIT-BIH do grupo, AAMI sem marcapasso; scaler reajustado em
+  cada grupo; treino igual ao da fase 2 (sem validação, sem agendador), 40
+  épocas, previsões guardadas nas épocas 10, 15, ..., 40. Configurações:
+  base, menor (16-8), sem pesos de FN (as outras repetiam a base ou eram as
+  piores). 1 semente por grupo (CV_SEMENTES).
+- Ponto de operação: b_S e b_F somados aos logits de S (A) e F, escolhidos nas
+  previsões da validação cruzada. "KAN aj" no benchmark e nas sementes.
+- Sementes: além do KAN, RF (random_state 42 + semente) e XGBoost com
+  subamostragem, para ver se a variação é do KAN ou do problema.
+
+**Regras de decisão (definidas ANTES do run; o teste não decide):**
+- Configuração e épocas: o maior macro-F1 AAMI com N, S, V e F das previsões
+  dos 24 pacientes juntas; entre as que ficam a até 2 pontos, a de menos
+  parâmetros (e nela a melhor época).
+- Ajuste de S e F: b_S em {-2 ... +1}, b_F em {-4 ... 0}, o maior macro-F1;
+  adotado se subir pelo menos 1 ponto. Se adotado, o próximo patch passa o
+  ajuste para o node_bias exportado e o KAN principal passa a ser o ajustado.
+- Ressalvas: o F do DS1 vem quase todo do 208; quando o grupo dele sai, o F
+  do treino é quase só SVDB e outros poucos. Os escores de Huang dos
+  pacientes de treino de cada grupo vieram de projetores que incluíam o grupo
+  de fora (efeito pequeno).
+
+**O que olhar no log:**
+- Tabela dos grupos (N, S, V, F de cada um) e a tabela "FASE 1 — VALIDAÇÃO
+  CRUZADA": configuração e época escolhidas, e o ajuste de S e F.
+- Teste: KAN e KAN aj (5 sementes: média e desvio); RF e XGBoost sub. entre
+  sementes.
+- Tempo: cache (etapas 1-4 puladas); validação cruzada ~2h15; total ~3h.
 
 ## Histórico
 
