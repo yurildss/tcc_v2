@@ -5,9 +5,12 @@ scipy
 PyWavelets
 scikit-learn
 xgboost
-micromlgen
+micromlgen==1.1.28
 joblib
 matplotlib
 seaborn
-wfdb
-git+https://github.com/KindXiaoming/pykan
+# Versões fixadas: o Kaggle instala estes a cada run, e uma versão nova mudaria
+# a chave do cache das features (wfdb) ou os números do KAN (pykan).
+wfdb==5.12.0
+physionet==0.11.0
+git+https://github.com/KindXiaoming/pykan@ecde4ec3274d3bef1ad737479cf126aed38ab530

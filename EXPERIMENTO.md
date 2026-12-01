@@ -9,16 +9,23 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run pendente. O ajuste do logit de F não foi adotado (regra abaixo,
-no histórico). Decisões em aberto:
-- A validação (4 pacientes) quase não tem F: 16 batimentos, e o KAN acha só 1
-  deles mesmo sem ajuste. Nada sobre o F pode ser decidido nela sem olhar o
-  teste. A saída seria validação cruzada por paciente no DS1 (a maior parte
-  dos F do DS1 é do 208), mais cara que a fase 1 atual.
-- Fixar o wfdb no requirements.txt: o Kaggle instala a versão mais nova a
-  cada run, e uma versão nova muda a chave do cache (aconteceu em e8641ac86).
-  Fixar custa uma extração a mais, uma vez.
-- A linha "KAN F-aj" continua no benchmark só como registro.
+**Branch:** correcoes-consolidadas (sobre 74f6cc43c)
+**Título:** Versões fixadas no requirements.txt
+
+**Objetivo:** parar de depender das versões que o Kaggle instala a cada run.
+Em e8641ac86 o wfdb passou de 5.11.0 para 5.12.0 e a extração rodou de novo.
+O pykan vinha do último commit do GitHub, que mudaria os números do KAN sem
+aviso se o autor publicasse algo.
+
+**O que muda:** wfdb==5.12.0, physionet==0.11.0, micromlgen==1.1.28 e pykan
+fixado no commit ecde4ec (o mesmo dos últimos runs). O modelo não muda. Como
+o requirements.txt entra na chave do cache, este run extrai as features de
+novo (~2h10) e grava o cache novo; os próximos voltam a ~75 min.
+
+**O que olhar no log:** números IGUAIS a e8641ac86: impressões digitais (fase
+1 base 0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% /
+70,7%, KAN F-aj 94,1% / 72,8%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%; e
+"Features gravadas no cache".
 
 ## Histórico
 
