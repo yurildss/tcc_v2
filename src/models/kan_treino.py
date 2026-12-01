@@ -7,6 +7,10 @@
 #     os 24 pacientes (treino + validação) pelo nº de épocas escolhido.
 # As funções de perda são as do treino original (F-beta + focal + BCE, com
 # pesos de classe derivados de falsos negativos observados num piloto).
+# Destilação (cfg["destilacao_alfa"] > 0): a perda vira
+#   (1 - alfa) * perda original + alfa * T² * KL(professor || KAN) + regularização,
+# com as probabilidades do XGBoost fora da amostra (src/models/professor.py).
+# Com alfa = 0 (ou ausente) a perda e a ordem dos lotes são as de sempre.
 # =============================================================================
 import os
 
@@ -176,29 +180,43 @@ def entropy_reg_loss(logits):
     return -(prob * log_prob).sum(dim=1).mean()
 
 
+def destilacao_loss(logits, p_prof, T):
+    """KL(professor || KAN) com temperatura T, escalada por T² (Hinton et al.,
+    2015). p_prof: probabilidades do professor (já com piso, somando 1)."""
+    alvo = p_prof ** (1.0 / T) if T != 1.0 else p_prof
+    alvo = alvo / alvo.sum(dim=1, keepdim=True)
+    return F.kl_div(F.log_softmax(logits / T, dim=1), alvo, reduction="batchmean") * (T * T)
+
+
 def construir_perda(cfg, num_classes):
     w = weights_from_fn(FN_OBSERVADOS, num_classes) if cfg.get("pesos_fn", True) else None
     fbeta = FBetaLoss(num_classes, beta=BETA, smoothing=LABEL_SMOOTH, weight=w)
     focal = FocalLossPerClass(num_classes, gamma_per_class=GAMMA_POR_CLASSE,
                               smoothing=LABEL_SMOOTH, weight=w)
     bce   = BCEMulticlassLoss(num_classes, smoothing=LABEL_SMOOTH, weight=w)
+    alfa  = float(cfg.get("destilacao_alfa", 0.0))
+    T     = float(cfg.get("destilacao_T", 1.0))
 
-    def total_loss(logits, targets, model):
+    def total_loss(logits, targets, model, p_prof=None):
         l_main = (W_FBETA * fbeta(logits, targets) + W_FOCAL * focal(logits, targets)
                   + W_BCE * bce(logits, targets))
         l_reg  = (spline_l1_loss(model) * cfg["lambda_l1"] + spline_l2_loss(model) * cfg["lambda_l2"]
                   + entropy_reg_loss(logits) * cfg["lambda_ent"])
-        return l_main + l_reg
+        if p_prof is None:          # sem destilação: exatamente a perda de sempre
+            return l_main + l_reg
+        return (1.0 - alfa) * l_main + alfa * destilacao_loss(logits, p_prof, T) + l_reg
     return total_loss
 
 
 def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
-                seed=0, imprimir_cada=10, prefixo="", ao_fim_da_epoca=None):
+                seed=0, imprimir_cada=10, prefixo="", ao_fim_da_epoca=None, p_prof=None):
     """Treina um KAN. Com X_val: guarda o estado da época de maior macro-F1
     AAMI na validação. Sem X_val: devolve o estado da última época.
     ao_fim_da_epoca(ep, model): chamada no fim de cada época, com o modelo em
     modo de avaliação (a validação cruzada guarda as previsões fora da amostra
     aqui); não muda o treino.
+    p_prof: probabilidades do professor para cada linha de X_tr (obrigatórias
+    quando cfg["destilacao_alfa"] > 0; ver src/models/professor.py).
 
     Retorna dict com model (no estado escolhido), best_epoch, best_f1, history.
     """
@@ -216,7 +234,14 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
     sched = (torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", patience=LR_PATIENCE,
                                                         factor=LR_FACTOR, min_lr=LR_MIN)
              if usa_val else None)
-    loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(X_tr, y_tr),
+    destila = float(cfg.get("destilacao_alfa", 0.0)) > 0
+    if destila:
+        assert p_prof is not None and len(p_prof) == len(X_tr), "destilação sem probabilidades do professor"
+        p_prof = torch.as_tensor(np.asarray(p_prof), dtype=torch.float32)
+        tensores = (X_tr, y_tr, p_prof)
+    else:
+        tensores = (X_tr, y_tr)     # a ordem dos lotes é a mesma nos dois casos
+    loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(*tensores),
                                          batch_size=cfg["batch_size"], shuffle=True,
                                          generator=torch.Generator().manual_seed(seed))
     y_val_nomes = nomes[y_val.numpy()] if usa_val else None
@@ -240,9 +265,11 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
                 model.acts = []
         model.train()
         soma, nb = 0.0, 0
-        for xb, yb in loader:
+        for lote in loader:
+            xb, yb = lote[0], lote[1]
             opt.zero_grad()
-            loss = perda(model(xb), yb, model)
+            loss = (perda(model(xb), yb, model, p_prof=lote[2]) if destila
+                    else perda(model(xb), yb, model))
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             opt.step()

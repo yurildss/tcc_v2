@@ -14,6 +14,14 @@
 #
 # O "KAN aj" (logits de S e F + b_S e b_F da fase 1) aparece ao lado.
 #
+# Comitê (só registro): logits médios de 3 sementes seguidas da lista (0+1+2,
+# 3+4+5, ...). Se a fase 1 adotou o comitê ("comite": 3 no kan_config.json), os
+# estados das sementes 1 e 2 são guardados para a exportação
+# (kan_comite_1.pt e kan_comite_2.pt, ao lado do kan_best_state.pt).
+#
+# Com destilação na configuração, as sementes retreinadas usam as mesmas
+# probabilidades do professor da fase 2 (src/models/professor.py).
+#
 # Para comparar a variação: o Random Forest do benchmark com random_state
 # 42 + semente, e um XGBoost com subamostragem (subsample e colsample 0,8; o do
 # benchmark não tem aleatoriedade e dá sempre o mesmo modelo) com a semente.
@@ -30,6 +38,7 @@ import torch
 from src.analysis.aami import avaliar_aami
 from src.models.kan_config import build_kan, carregar_config
 from src.models.kan_treino import configurar_determinismo, treinar_kan
+from src.models.professor import N_GRUPOS, probs_fase2
 
 SPLIT_DIR  = "data/processed/split"
 STATE_PATH = "firmware/generated_headers/kan_best_state.pt"
@@ -64,10 +73,17 @@ def main():
     b_S = float(cfg.get("ajuste_logit_S", 0.0))
     b_F = float(cfg.get("ajuste_logit_F", 0.0))
     iA, iF = int(np.where(nomes == "A")[0][0]), int(np.where(nomes == "F")[0][0])
+    comite = int(cfg.get("comite", 1))
     print(f"Sementes {sementes} | configuração '{cfg['nome']}' | {cfg['epocas']} épocas | "
+          f"destilação {cfg.get('destilacao_alfa', 0.0)} | comitê adotado: {comite} | "
           f"ajuste dos logits (KAN aj): S {b_S:+.1f}, F {b_F:+.1f}")
+    p_prof = None
+    if float(cfg.get("destilacao_alfa", 0.0)) > 0:
+        r_train = np.load(os.path.join(SPLIT_DIR, "r_train.npy"))
+        p_prof = probs_fase2(X.numpy(), y.numpy(), nomes[y.numpy()], r_train, N_GRUPOS, len(nomes))
 
     linhas = []
+    logits_de = {}
     for s in sementes:
         t0 = time.time()
         if s == 0:
@@ -77,11 +93,16 @@ def main():
         else:
             print(f"\n[semente {s}] treino da fase 2")
             model = treinar_kan(X, y, cfg, list(nomes), cfg["epocas"], seed=s,
-                                imprimir_cada=cfg["epocas"], prefixo="   ")["model"]
+                                imprimir_cada=cfg["epocas"], prefixo="   ", p_prof=p_prof)["model"]
             origem = "retreinado"
+            if comite > 1 and 1 <= s < comite:
+                caminho = STATE_PATH.replace("kan_best_state.pt", f"kan_comite_{s}.pt")
+                torch.save(model.state_dict(), caminho)
+                print(f"[semente {s}] estado guardado para o comitê: {caminho}")
         model.eval()
         with torch.no_grad():
             logits = model(X_test).numpy()
+        logits_de[s] = logits
         m = metricas(nomes, y_test, logits, r_test)
         lg = logits.copy()
         lg[:, iA] += b_S
@@ -113,6 +134,22 @@ def main():
     print(f"{'desvio':<10}" + "".join(f"{tab[c].std(ddof=1):>9.1f}" for c, _ in col))
     print(f"{'mín-máx':<10}" + "".join(f"{tab[c].min():>4.0f}-{tab[c].max():<4.0f}" for c, _ in col))
     print(f"\nA semente 0 é o modelo principal (exportado). Tabela salva em {SAIDA_CSV}")
+
+    # ---- comitês de 3 sementes seguidas (só registro) ----
+    trincas = [sementes[i:i + 3] for i in range(0, len(sementes) - 2, 3)]
+    if trincas:
+        print(f"\nKAN — COMITÊ DE 3 (logits médios) — teste, AAMI sem marcapasso "
+              f"(comitê adotado na fase 1: {'sim' if comite == 3 else 'não'})")
+        col_c = [("acc", "Acc"), ("macro_f1", "F1-mac"), ("Se_S", "Se S"), ("+P_S", "+P S"),
+                 ("Se_V", "Se V"), ("+P_V", "+P V"), ("Se_F", "Se F"), ("+P_F", "+P F"),
+                 ("falsos_F", "falsos F"), ("Se_L", "Se L"), ("Se_R", "Se R")]
+        print(f"{'sementes':<12}" + "".join(f"{t:>9}" for _, t in col_c) + f"{'sozinhas':>10}")
+        for t in trincas:
+            m = metricas(nomes, y_test, np.mean([logits_de[s] for s in t], axis=0), r_test)
+            soz = float(tab.loc[tab["semente"].isin(t), "macro_f1"].mean())
+            print(f"{'+'.join(map(str, t)):<12}" + "".join(
+                f"{m[c]:>9d}" if c == "falsos_F" else f"{m[c]:>9.1f}" for c, _ in col_c) + f"{soz:>9.1f}%")
+        print("'sozinhas' = média do macro-F1 das 3 sementes do comitê, cada uma sozinha.")
 
     if os.environ.get("SEMENTES_ARVORES", "1") == "1":
         arvores(sementes, X.numpy(), y.numpy(), X_test.numpy(), y_test, r_test, nomes, tab)

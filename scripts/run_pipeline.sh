@@ -72,9 +72,10 @@ echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} F
 #     DIAGNOSTICO=0 não roda nenhum.
 export FINAL="${FINAL:-0}"
 # SEMENTES: a fase 2 é refeita com cada semente e avaliada no teste (média e
-#   desvio do KAN). A semente 0 é o modelo principal, que só é lido. Cada
-#   semente a mais custa ~8 min. SEMENTES=0 desliga.
-export SEMENTES="${SEMENTES:-0 1 2 3 4}"
+#   desvio do KAN, e comitês de 3 sementes seguidas). A semente 0 é o modelo
+#   principal, que só é lido. Cada semente a mais custa ~3 min (16-8, 10
+#   épocas). SEMENTES=0 desliga.
+export SEMENTES="${SEMENTES:-0 1 2 3 4 5}"
 export BENCH_DL="${BENCH_DL:-$FINAL}"
 DIAGNOSTICO="${DIAGNOSTICO:-auto}"
 if [ "${SO_FIGURAS_V1}" = "1" ] || [ "${DIAGNOSTICO}" = "1" ]; then
