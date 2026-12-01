@@ -71,6 +71,10 @@ echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} F
 #     sempre. DIAGNOSTICO=1 desliga o cache e roda todos, inclusive huang_lr.
 #     DIAGNOSTICO=0 não roda nenhum.
 export FINAL="${FINAL:-0}"
+# SEMENTES: a fase 2 é refeita com cada semente e avaliada no teste (média e
+#   desvio do KAN). A semente 0 é o modelo principal, que só é lido. Cada
+#   semente a mais custa ~8 min. SEMENTES=0 desliga.
+export SEMENTES="${SEMENTES:-0 1 2 3 4}"
 export BENCH_DL="${BENCH_DL:-$FINAL}"
 DIAGNOSTICO="${DIAGNOSTICO:-auto}"
 if [ "${SO_FIGURAS_V1}" = "1" ] || [ "${DIAGNOSTICO}" = "1" ]; then
@@ -153,6 +157,10 @@ echo "6.5/7 - Treinar e Avaliar Benchmark (RF, XGBoost; CNN1D e LSTM com BENCH_D
 echo "=================================================="
 python3 -m src.models.benchmark
 tempo "benchmark"
+
+echo "6.6/7 - Variação do KAN entre sementes (SEMENTES=${SEMENTES})"
+python3 -m src.models.sementes_kan
+tempo "sementes"
 
 echo "7/7 - Export headers"
 python3 scripts/wrap_export.py

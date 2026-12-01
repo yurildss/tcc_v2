@@ -10,22 +10,31 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 ## Run atual
 
 **Branch:** correcoes-consolidadas (sobre 74f6cc43c)
-**Título:** Versões fixadas no requirements.txt
+**Título:** Versões fixadas + variação do KAN entre 5 sementes
 
-**Objetivo:** parar de depender das versões que o Kaggle instala a cada run.
-Em e8641ac86 o wfdb passou de 5.11.0 para 5.12.0 e a extração rodou de novo.
-O pykan vinha do último commit do GitHub, que mudaria os números do KAN sem
-aviso se o autor publicasse algo.
+**Objetivo:** (1) parar de depender das versões que o Kaggle instala a cada
+run: em e8641ac86 o wfdb passou de 5.11.0 para 5.12.0 e a extração rodou de
+novo, e o pykan vinha do último commit do GitHub, que mudaria os números do
+KAN sem aviso; (2) medir quanto o KAN varia só por sorte. Nos últimos runs o
+macro-F1 AAMI dele oscilou entre 65% e 71% com mudanças pequenas, e sem isso
+não dá para saber se uma correção ajudou.
 
-**O que muda:** wfdb==5.12.0, physionet==0.11.0, micromlgen==1.1.28 e pykan
-fixado no commit ecde4ec (o mesmo dos últimos runs). O modelo não muda. Como
-o requirements.txt entra na chave do cache, este run extrai as features de
-novo (~2h10) e grava o cache novo; os próximos voltam a ~75 min.
+**O que muda em relação a e8641ac86:**
+- requirements.txt: wfdb==5.12.0, physionet==0.11.0, micromlgen==1.1.28 e
+  pykan fixado no commit ecde4ec (o mesmo dos últimos runs). Como o
+  requirements.txt entra na chave do cache, este run extrai tudo de novo.
+- Etapa 6.6 (src/models/sementes_kan.py): a fase 2 é refeita com as sementes
+  1 a 4 (inicialização do pykan e ordem dos lotes) e cada modelo é avaliado
+  no teste. A semente 0 é o modelo principal, que só é lido: o modelo
+  exportado e os números principais não mudam. Nada é escolhido pelo teste.
 
-**O que olhar no log:** números IGUAIS a e8641ac86: impressões digitais (fase
-1 base 0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% /
-70,7%, KAN F-aj 94,1% / 72,8%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%; e
-"Features gravadas no cache".
+**O que olhar no log:**
+- Números principais IGUAIS a e8641ac86: impressões digitais (fase 1 base
+  0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% / 70,7%,
+  KAN F-aj 94,1% / 72,8%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%.
+- Tabela "KAN — VARIAÇÃO ENTRE SEMENTES": média, desvio e faixa do macro-F1
+  AAMI, de Se/+P de S, V e F, e de Se de L e R.
+- Tempo: ~2h10 de extração e treino + ~35 min das sementes.
 
 ## Histórico
 

@@ -204,7 +204,9 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
     nomes = np.array(class_names).astype(str)
     num_classes = len(class_names)
 
-    model = build_kan(X_tr.shape[1], num_classes, cfg)
+    # seed muda a ordem dos lotes e, com 1 + seed, a inicialização do pykan
+    # (seed=0 dá o mesmo modelo de sempre: build_kan usava seed=1 fixo).
+    model = build_kan(X_tr.shape[1], num_classes, cfg, seed=1 + seed)
     perda = construir_perda(cfg, num_classes)
     opt   = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
     usa_val = X_val is not None
