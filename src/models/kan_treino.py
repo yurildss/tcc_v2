@@ -267,7 +267,8 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             linha = f"{prefixo}{ep:>5} | loss {soma / nb:.4f} | acc treino {tr_acc * 100:6.2f}%"
             if usa_val:
                 linha += (f" | acc val {v_acc * 100:6.2f}% | F1-AAMI val {v_f1:5.1f}%"
-                          f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%")
+                          f" | Se S {hist['val_se_S'][-1]:5.1f}% | Se V {hist['val_se_V'][-1]:5.1f}%"
+                          f" | falsos F {hist['val_falsos_F'][-1]:4d}")
             print(linha, flush=True)
 
     if not usa_val:

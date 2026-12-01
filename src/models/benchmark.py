@@ -291,6 +291,20 @@ def main():
 
             registrar_modelo("KAN", y_test, preds_kan, t_inf_kan, KAN_STATE_PATH)
             print("✅ KAN avaliada com sucesso.")
+
+            # Só registro: o mesmo KAN com o logit de F deslocado por b, escolhido
+            # na validação da fase 1 (src/models/selecao_kan.py). O teste não
+            # entra na escolha de b; o modelo exportado continua sem o ajuste.
+            from src.models.kan_config import carregar_config
+            b_F = float(carregar_config().get("ajuste_logit_F", 0.0))
+            if b_F != 0.0:
+                out_aj = out_kan.clone()
+                out_aj[:, class_names.index("F")] += b_F
+                preds_aj = torch.argmax(out_aj, dim=1).cpu().numpy()
+                print(f"\n[KAN F-aj] mesmo KAN com o logit de F {b_F:+.1f} (b escolhido na validação; só registro)")
+                registrar_modelo("KAN F-aj", y_test, preds_aj, t_inf_kan, KAN_STATE_PATH)
+            else:
+                print("\n[KAN F-aj] a validação não escolheu ajuste do logit de F (b = 0)")
         except Exception as e:
             print(f"⚠️ Não foi possível avaliar a KAN: {e}")
     else:

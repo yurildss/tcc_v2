@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from src.analysis.aami import macro_f1_aami
 from src.models.kan_config import CONFIG_PADRAO, salvar_config
 from src.models.kan_config import build_kan
 from src.models.kan_treino import configurar_determinismo, treinar_kan, n_parametros
@@ -41,6 +42,30 @@ CANDIDATAS = [
 ]
 
 
+# Ajuste do logit de F (run de 01/12): o treino tem F em ~7% dos batimentos
+# (4.000 de 56.075, quase todos do augment), a validação em 0,2% e o teste em
+# 0,8%. O KAN aprende essa proporção e prevê F demais (alarmes falsos). Somar
+# b <= 0 ao logit de F move o limiar de decisão de volta; no ESP32 isso é só
+# somar b ao node_bias da saída F (custo zero, exato). b é escolhido AQUI, na
+# validação, com o modelo da configuração e da época escolhidas: o maior
+# macro-F1 AAMI com N, S, V e F (a validação tem os quatro; F só 16 batimentos,
+# mas os alarmes falsos são medidos nos ~8.500 restantes). Empate: o menor |b|.
+GRADE_AJUSTE_F = [0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0]
+
+
+def ajustes_logit_F(logits, y_nomes, nomes):
+    iF = int(np.where(nomes == "F")[0][0])
+    res = []
+    for b in GRADE_AJUSTE_F:
+        lg = logits.copy()
+        lg[:, iF] += b
+        pred = nomes[lg.argmax(1)]
+        f1, por = macro_f1_aami(y_nomes, pred, min_batimentos=1)
+        res.append({"b": b, "f1": f1, "por": por,
+                    "falsos_F": int(np.sum((pred == "F") & (y_nomes != "F")))})
+    return res
+
+
 def carregar(nome):
     X = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"X_{nome}.npy")), dtype=torch.float32)
     y = torch.tensor(np.load(os.path.join(SPLIT_DIR, f"y_{nome}.npy")), dtype=torch.long)
@@ -56,7 +81,7 @@ def main():
     print(f"Fase 1 — treino: {tuple(X_tr.shape)} (20 pacientes) | validação: {tuple(X_val.shape)}"
           f" (4 pacientes) | {len(CANDIDATAS)} configurações x {EPOCAS_SEL} épocas")
 
-    linhas, curvas = [], {}
+    linhas, curvas, logits_val = [], {}, {}
     for i, extra in enumerate(CANDIDATAS, 1):
         cfg = {**CONFIG_PADRAO, **extra}
         print(f"\n[{i}/{len(CANDIDATAS)}] {cfg['nome']}: hidden={cfg['hidden']} grid={cfg['grid']} "
@@ -71,6 +96,9 @@ def main():
                        "acc_treino": 100 * h["train_acc"][k], "falsos_F_val": h["val_falsos_F"][k],
                        "cfg": cfg})
         curvas[cfg["nome"]] = (h["val_f1_aami"], h["val_f1_suave"])
+        r["model"].eval()
+        with torch.no_grad():            # modelo já restaurado na época escolhida
+            logits_val[cfg["nome"]] = r["model"](X_val).numpy()
 
     tab = pd.DataFrame(linhas).sort_values("macro_f1_aami_val", ascending=False)
     print("\n" + "=" * 86)
@@ -96,6 +124,25 @@ def main():
     escolhida = dict(vencedora["cfg"])
     escolhida["epocas"] = int(vencedora["melhor_epoca"])
     escolhida["macro_f1_aami_val"] = round(float(vencedora["macro_f1_aami_val"]), 2)
+
+    nomes = np.array(class_names).astype(str)
+    aj = ajustes_logit_F(logits_val[escolhida["nome"]], nomes[y_val.numpy()], nomes)
+    melhor = max(aj, key=lambda d: (round(d["f1"], 6), -abs(d["b"])))
+    print(f"\nAjuste do logit de F na validação ('{escolhida['nome']}', época {escolhida['epocas']}):")
+    print(f"{'b':>6}{'F1-AAMI 4':>11}{'F1 N':>7}{'F1 S':>7}{'F1 V':>7}{'F1 F':>7}{'Se F':>7}{'+P F':>7}{'falsos F':>10}")
+    def val(pc, c, k):
+        return f"{pc[c][k]:>7.1f}" if c in pc else f"{'-':>7}"
+    for d in aj:
+        pc = d["por"]
+        print(f"{d['b']:>6.1f}{d['f1']:>10.1f}%" + "".join(val(pc, c, "F1") for c in "NSVF")
+              + val(pc, "F", "Se") + val(pc, "F", "+P") + f"{d['falsos_F']:>10d}")
+    if "F" not in aj[0]["por"]:
+        melhor = aj[0]
+        print("a validação não tem batimentos F: ajuste não avaliado (b = 0)")
+    escolhida["ajuste_logit_F"] = melhor["b"]
+    escolhida["macro_f1_aami4_val"] = {"sem_ajuste": round(aj[0]["f1"], 2), "com_ajuste": round(melhor["f1"], 2)}
+    print(f"ajuste escolhido: b = {melhor['b']:+.1f} (macro-F1 AAMI com N, S, V e F na validação: "
+          f"{aj[0]['f1']:.1f}% -> {melhor['f1']:.1f}%). Só registro: o benchmark mostra o KAN com e sem o ajuste.")
     salvar_config(escolhida)
     print(f"Escolhida (a menor entre as empatadas): '{escolhida['nome']}' com {escolhida['epocas']} épocas "
           f"(macro-F1 AAMI na validação = {escolhida['macro_f1_aami_val']:.1f}%)")

@@ -9,29 +9,49 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (sobre 9804d628e)
-**Título:** Escores de Huang de volta (regra da validação) + log dos falsos F na fase 1
+**Branch:** correcoes-consolidadas (sobre fcd18667e)
+**Título:** Ajuste do logit de F escolhido na validação (só registro)
 
-**Objetivo:** aplicar a decisão do run 9804d628e e, de quebra, conferir o
-cache no Kaggle: com USAR_HUANG=1 o modelo é o mesmo de ba628c79a, então os
-números têm que sair IGUAIS aos dele, agora com as features lidas do cache.
+**Objetivo:** atacar os alarmes falsos de F do KAN (1.006 no teste; +P de F
+22,4%). O run fcd18667e mostrou que mudar a regra da fase 1 não adianta: a
+validação vê os falsos F (120 a 414 por configuração, para 16 F verdadeiros),
+mas a configuração escolhida ("menor 16-8", 120) já é a que tem menos. A
+causa é o ponto de operação: o treino tem F em ~7% dos batimentos (4.000 de
+56.075, quase todos do augment), a validação em 0,2% e o teste em 0,8%, e o
+KAN aprende a prever F demais. Somar b <= 0 ao logit de F move o limiar de
+decisão; no ESP32 isso é somar b ao node_bias da saída F (exato, custo zero).
 
-**O que muda em relação a 9804d628e:**
-- USAR_HUANG=1 (66 features), como em ba628c79a.
-- Fase 1: coluna "falsos F" na tabela (batimentos N, S ou V da validação
-  previstos como F). Só registro, não entra na escolha. É a base para
-  corrigir a seleção, que hoje não vê os alarmes falsos de F.
+**O que muda em relação a fcd18667e:**
+- Fase 1: depois da escolha, b é escolhido na VALIDAÇÃO com o modelo da
+  configuração e da época escolhidas, em {0; -0,5; -1; -1,5; -2; -3; -4; -6}:
+  o maior macro-F1 AAMI com N, S, V e F (empate: o menor |b|). Vai para o
+  kan_config.json como "ajuste_logit_F", com a tabela no log.
+- Benchmark: linha extra "KAN F-aj" = o mesmo KAN com o logit de F + b. O KAN
+  principal, a exportação e todos os outros números continuam iguais.
+- Log da fase 1: falsos F a cada 10 épocas.
+
+**Regra de adoção (definida ANTES do run; o teste não decide):** o ajuste
+entra no KAN principal (e no node_bias exportado) se, na validação, b != 0
+e o macro-F1 AAMI com N, S, V e F subir pelo menos 2 pontos. Senão, sai.
 
 **O que olhar no log:**
-- "Features LIDAS DO CACHE" e as etapas 1-4 puladas (~75 min no total).
-- Números IGUAIS aos de ba628c79a: impressão digital da fase 1 (base)
-  0.6837251190 e da fase 2 0.8404747166; tabela da fase 1 (base 77,4 |
-  menor 78,4 | grid 3 75,1 | reg. forte 77,6 | sem entropia 77,5 | sem pesos
-  de FN 76,7); KAN AAMI 93,4% / 70,7%; XGBoost 95,4% / 77,0%; RF 93,8% /
-  77,8%.
-- Coluna "falsos F" da fase 1.
+- Tabela "Ajuste do logit de F na validação" e o b escolhido.
+- Números IGUAIS a fcd18667e no resto: impressões digitais (fase 1 base
+  0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% / 70,7%,
+  XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%.
+- "KAN F-aj" no AAMI sem marcapasso: falsos F, +P e Se de F (só registro).
 
 ## Histórico
+
+- **Escores de Huang de volta + falsos F na fase 1** — commits 5380060f0 e
+  fcd18667e (CI: log do Kaggle no log do job). Conferência do cache: features
+  lidas do cache (chave 39282cea1bcf4b80) e TUDO igual a ba628c79a: as 7
+  impressões digitais, a tabela da fase 1, KAN 93,4% / 70,7%, XGBoost 95,4% /
+  77,0%, RF 93,8% / 77,8%. 72 min (antes 140): extração 7 (Huang), diagnóstico
+  1, fase 1 57, fase 2 7, benchmark 1. Falsos F na validação, na época
+  escolhida: menor (16-8) 120 | reg. forte 167 | sem entropia 169 | base 238 |
+  sem pesos de FN 241 | grid 3 414 (a validação tem 16 F). A escolhida já é
+  a de menos falsos F: mudar a regra da fase 1 não mudaria nada.
 
 - **KAN sem os escores de Huang (63 features)** — commit 9804d628e. Regra
   definida antes do run: sem Huang, a melhor configuração precisava de
