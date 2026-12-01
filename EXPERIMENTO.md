@@ -9,8 +9,29 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (b58785ca8) está no Histórico. O próximo
-commit que dispara um run reescreve esta seção.
+**Branch:** correcoes-consolidadas (código de b58785ca8; disparo manual com
+final = true)
+**Título:** Run final (FINAL=1): CNN1D e LSTM no benchmark
+
+**Objetivo:** os números do texto do TCC. Mesmo código e mesmos dados de
+b58785ca8; a única diferença é FINAL=1, que inclui CNN1D e LSTM no benchmark.
+O KAN fica congelado: a validação cruzada roda de novo e, como o treino é
+determinístico, deve escolher outra vez a 16-8 com 10 épocas, sem ajuste de
+S e F.
+
+**Conferências (definidas antes do run):**
+- Impressões digitais e tabela da fase 1 iguais às de b58785ca8; KAN 90,7% /
+  66,9%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%; sementes 66,8 ± 2,2.
+  Qualquer diferença indica algo não determinístico: investigar antes de usar
+  os números.
+- CNN1D e LSTM: uma execução cada (sem sementes), 30 épocas, Adam 1e-3. O
+  estado guardado é o de menor loss nos 4 pacientes de validação, que também
+  estão no treino (na prática, perto da última época). São referência e não
+  entram em nenhuma decisão.
+- Tempo esperado: ~2h30 (CNN1D e LSTM levaram ~12 min nos runs antigos).
+
+**Depois do run:** os números do texto saem deste run, e a medição no ESP32
+usa os headers dele.
 
 ## Histórico
 
