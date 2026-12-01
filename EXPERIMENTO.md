@@ -9,41 +9,47 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (commit sobre 6987e3b)
-**Título:** Escores de Huang do treino fora da amostra + corte das caudas desligado
+**Branch:** correcoes-consolidadas (patch de velocidade sobre ba628c79a)
+**Título:** Runs mais rápidos (cache das features), sem mudar nenhum número
 
-**Objetivo:** corrigir um erro do patch c999743. O projetor de Huang era
-ajustado nos batimentos de treino e os escores desses mesmos batimentos
-vinham dele (dentro da amostra): no treino o escore fica otimista, no teste
-não. O classificador aprende limiares que o teste não alcança. Era a
-explicação mais provável para o KAN achar só 7-9% dos R (XGBoost 57-59%).
+**Objetivo:** conferir no Kaggle que o patch de velocidade não muda nada e
+criar o cache das features. O modelo e as features são os mesmos do run
+anterior (ba628c79a, escores de Huang fora da amostra).
 
-**O que muda em relação ao run anterior (6987e3b):**
-- Cada paciente de treino recebe os escores de um projetor ajustado SEM ele
-  (5 grupos de pacientes; 109, 118, 124 e 207 em grupos separados, para o
-  complemento ter L e R). Sintéticos vão com o paciente de origem.
-  Validação e teste continuam com o projetor de todos (o mesmo do ESP32).
-- Log novo: mediana de cada escore por classe no treino dentro da amostra,
-  fora da amostra e no teste.
-- Corte das caudas DESLIGADO por padrão (CORTE_PCT=0): não era o problema.
-  O log de caudas continua.
-- Comparação limpa com c999743 (KAN 71,4%): a única mudança em relação a
-  ele são os escores fora da amostra.
-- Velocidade (commit seguinte; não muda nenhum número): cache das features
-  no dataset privado tcc-v2-cache do Kaggle; CNN1D e LSTM só nos runs com
-  "[final]" na mensagem do commit; diagnósticos que leem os batimentos só
-  quando a extração roda. Este run ainda extrai tudo (o cache não existe) e
-  cria o cache; os próximos que não mexem nas features pulam as etapas 1-4.
+**O que muda em relação ao run anterior (ba628c79a):**
+- Cache das features no dataset privado tcc-v2-cache do Kaggle (o CI cria e
+  atualiza). Este run ainda extrai tudo e grava o cache; os próximos que não
+  mexem nas features pulam ingest, prepare, split, augment e extração.
+- CNN1D e LSTM só nos runs com "[final]" na mensagem do commit.
+- huang_lr só com DIAGNOSTICO=1; diag_qrs, plot_qrs, diag_v1 e plot_v1 só
+  quando a extração roda; lopo_lr sempre.
 
 **O que olhar no log:**
-- "mediana por classe": R no N×R e L no N×L, treino (dentro) × (fora) × teste.
-- KAN: R e L nas 8 classes; AAMI contra 92,4% / 71,4% (c999743).
-- Configuração escolhida na fase 1 e alarmes falsos de F.
+- Números IGUAIS aos de ba628c79a (se o Kaggle não trocou versões de
+  bibliotecas): impressão digital da fase 1 (base) 0.6837251190 e da fase 2
+  0.8404747166; KAN AAMI 93,4% / 70,7%; XGBoost 95,4% / 77,0%; RF 93,8% /
+  77,8%.
 - "Features gravadas no cache" no log e "Novo no cache" no passo "Guardar as
-  features novas no cache" do GitHub Actions. CNN1D e LSTM não aparecem
-  (BENCH_DL=0).
+  features novas no cache" do GitHub Actions.
+- Tempo: ~17 min a menos (sem huang_lr, CNN1D e LSTM). O run seguinte, com o
+  cache, deve levar ~75-80 min, dos quais ~60 são a fase 1.
 
 ## Histórico
+
+- **Escores de Huang do treino fora da amostra** — commit ba628c79a.
+  Hipótese não confirmada: fora da amostra, os escores dos pacientes de
+  treino saem INVERTIDOS para L e R (L×R: L +0,33, R -0,53; dentro da
+  amostra L -1,23, R +1,38; teste L -0,53, R +0,68. N×L: L -682 fora, +54
+  dentro, +9 no teste). Com 2-3 pacientes por classe, o projetor ajustado
+  sem um paciente não generaliza para ele (o mesmo que o LOPO mostrou).
+  Fase 1 escolheu "menor (16-8)", 39 épocas (val 78,4%). KAN AAMI 93,4% /
+  70,7%: S 70,6/51,0 (232: 75,1%); V 94,8/90,3; F 74,7/22,4 (1.006 falsos
+  F: 222 341, 234 185, 202 140). 8 classes 78,3% / 48,1%: L 0,0%, R 26,6%
+  (+P 78,5%). XGBoost 95,4 / 77,0 (S 87,3/56,5; F 77,3/33,4), R 1,3%
+  (antes 57,6%). RF 93,8 / 77,8. CNN1D 91,1 / 64,4; LSTM 83,1 / 51,1.
+  140 min: ingest 11, prepare 9, augment 13, extração 18 (Huang 7),
+  diagnóstico 7 (huang_lr 5), fase 1 60, fase 2 8, benchmark 13 (CNN1D e
+  LSTM 12).
 
 - **Corte das caudas (percentis 0,5/99,5)** — commit 6987e3b. Hipótese
   errada: os escores de Huang não estavam entre as caudas longas (as maiores:
