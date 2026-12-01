@@ -9,34 +9,27 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (sobre 74f6cc43c)
-**Título:** Versões fixadas + variação do KAN entre 5 sementes
-
-**Objetivo:** (1) parar de depender das versões que o Kaggle instala a cada
-run: em e8641ac86 o wfdb passou de 5.11.0 para 5.12.0 e a extração rodou de
-novo, e o pykan vinha do último commit do GitHub, que mudaria os números do
-KAN sem aviso; (2) medir quanto o KAN varia só por sorte. Nos últimos runs o
-macro-F1 AAMI dele oscilou entre 65% e 71% com mudanças pequenas, e sem isso
-não dá para saber se uma correção ajudou.
-
-**O que muda em relação a e8641ac86:**
-- requirements.txt: wfdb==5.12.0, physionet==0.11.0, micromlgen==1.1.28 e
-  pykan fixado no commit ecde4ec (o mesmo dos últimos runs). Como o
-  requirements.txt entra na chave do cache, este run extrai tudo de novo.
-- Etapa 6.6 (src/models/sementes_kan.py): a fase 2 é refeita com as sementes
-  1 a 4 (inicialização do pykan e ordem dos lotes) e cada modelo é avaliado
-  no teste. A semente 0 é o modelo principal, que só é lido: o modelo
-  exportado e os números principais não mudam. Nada é escolhido pelo teste.
-
-**O que olhar no log:**
-- Números principais IGUAIS a e8641ac86: impressões digitais (fase 1 base
-  0.6837251190, fase 2 0.8404747166), tabela da fase 1, KAN 93,4% / 70,7%,
-  KAN F-aj 94,1% / 72,8%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%.
-- Tabela "KAN — VARIAÇÃO ENTRE SEMENTES": média, desvio e faixa do macro-F1
-  AAMI, de Se/+P de S, V e F, e de Se de L e R.
-- Tempo: ~2h10 de extração e treino + ~35 min das sementes.
+Nenhum run pendente. Próximo passo a decidir com o Yuri: validação cruzada
+por paciente no DS1 (seleção e ponto de operação de S e F) e redução da
+variação entre sementes.
 
 ## Histórico
+
+- **Versões fixadas + 5 sementes do KAN** — commit 392c3a243 (versões em
+  d0adab945). wfdb 5.12.0, physionet 0.11.0, micromlgen 1.1.28, pykan
+  ecde4ec: números principais IGUAIS a e8641ac86 (7 impressões digitais,
+  fase 1, KAN 93,4 / 70,7, KAN F-aj 94,1 / 72,8, XGBoost 95,4 / 77,0, RF
+  93,8 / 77,8). Cache novo (chave f49c8712413a5704; 3 chaves no dataset).
+  SEMENTES 0-4 (mesma configuração "menor 16-8", 39 épocas), teste AAMI sem
+  marcapasso, macro-F1: 70,7 | 65,7 | 68,4 | 61,9 | 61,7 -> 65,7 ± 4,0
+  (62-71). A semente 0, o modelo principal, foi a MELHOR das 5. Acc 90,9 ±
+  1,8; S Se 67,0 ± 9,7 / +P 49,2 ± 3,9; V Se 93,2 ± 1,1 / +P 82,7 ± 7,5; F Se
+  72,3 ± 19,3 / +P 14,4 ± 6,8 (falsos F 1.006 a 3.397); R (8 classes) 30,3 ±
+  10,7; L 0. KAN F-aj (registro): 67,1 ± 4,7, acima do sem ajuste em 4 de 5
+  sementes. Leitura: as diferenças entre os runs desde c999743 (71,4 / 65,4 /
+  70,7 / 66,8) cabem dentro da variação entre sementes; um run único não
+  mede ganhos menores que ~8 pontos (2 desvios). 151 min: ingest 11, prepare
+  9, augment 14, extração 17, diagnóstico 2, fase 1 65, fase 2 7, sementes 26.
 
 - **Ajuste do logit de F escolhido na validação (só registro)** — commit
   e8641ac86. Regra definida antes do run: adota se b != 0 e o macro-F1 AAMI
