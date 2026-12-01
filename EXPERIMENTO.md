@@ -9,49 +9,37 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (sobre 359fe3360)
-**Título:** Fase 1 por validação cruzada por paciente + ponto de operação de S e F
-
-**Objetivo:** escolher o KAN sem depender de 4 pacientes de validação (196 S,
-16 F, uma semente). Com 5 sementes o KAN deu 65,7 ± 4,0 e a semente 0 foi a
-melhor das cinco: escolher numa validação pequena com uma semente favorece o
-que deu sorte. Agora cada um dos 24 pacientes de treino é avaliado por um
-modelo que não o viu, e a escolha usa as previsões deles juntas.
-
-**O que muda em relação a 359fe3360:**
-- Fase 1 = src/models/cv_kan.py (SELECAO=cv). 5 grupos de pacientes, os
-  mesmos dos escores de Huang fora da amostra; o grupo de fora sai inteiro do
-  treino (originais e sintéticos, MIT-BIH e SVDB); avaliação nos batimentos
-  originais do MIT-BIH do grupo, AAMI sem marcapasso; scaler reajustado em
-  cada grupo; treino igual ao da fase 2 (sem validação, sem agendador), 40
-  épocas, previsões guardadas nas épocas 10, 15, ..., 40. Configurações:
-  base, menor (16-8), sem pesos de FN (as outras repetiam a base ou eram as
-  piores). 1 semente por grupo (CV_SEMENTES).
-- Ponto de operação: b_S e b_F somados aos logits de S (A) e F, escolhidos nas
-  previsões da validação cruzada. "KAN aj" no benchmark e nas sementes.
-- Sementes: além do KAN, RF (random_state 42 + semente) e XGBoost com
-  subamostragem, para ver se a variação é do KAN ou do problema.
-
-**Regras de decisão (definidas ANTES do run; o teste não decide):**
-- Configuração e épocas: o maior macro-F1 AAMI com N, S, V e F das previsões
-  dos 24 pacientes juntas; entre as que ficam a até 2 pontos, a de menos
-  parâmetros (e nela a melhor época).
-- Ajuste de S e F: b_S em {-2 ... +1}, b_F em {-4 ... 0}, o maior macro-F1;
-  adotado se subir pelo menos 1 ponto. Se adotado, o próximo patch passa o
-  ajuste para o node_bias exportado e o KAN principal passa a ser o ajustado.
-- Ressalvas: o F do DS1 vem quase todo do 208; quando o grupo dele sai, o F
-  do treino é quase só SVDB e outros poucos. Os escores de Huang dos
-  pacientes de treino de cada grupo vieram de projetores que incluíam o grupo
-  de fora (efeito pequeno).
-
-**O que olhar no log:**
-- Tabela dos grupos (N, S, V, F de cada um) e a tabela "FASE 1 — VALIDAÇÃO
-  CRUZADA": configuração e época escolhidas, e o ajuste de S e F.
-- Teste: KAN e KAN aj (5 sementes: média e desvio); RF e XGBoost sub. entre
-  sementes.
-- Tempo: cache (etapas 1-4 puladas); validação cruzada ~2h15; total ~3h.
+Nenhum run em andamento. O último (b58785ca8) está no Histórico. O próximo
+commit que dispara um run reescreve esta seção.
 
 ## Histórico
+
+- **Fase 1 por validação cruzada por paciente + ponto de operação de S e F** —
+  commit b58785ca8. Cache lido (chave f49c8712413a5704), etapas 1-4 puladas.
+  Grupos (N/S/V/F originais do MIT-BIH): 0 = 104 109 114 201 215
+  (883/43/443/9); 1 = 106 115 118 203 220 (1.025/190/980/1); 2 = 107 116 124
+  205 223 (917/78/700/30); 3 = 108 119 207 208 230 (902/110/1.559/374); 4 =
+  101 112 122 209 (1.254/388/1/0). Validação cruzada (21.812 batimentos,
+  macro-F1 AAMI N/S/V/F, melhor época de cada): sem pesos de FN 61,0% (época
+  40), menor (16-8) 59,8% (época 10), base 59,2% (época 10). As três ficam a
+  até 2 pontos -> escolhida a menor (16-8) com 10 épocas (a mesma
+  configuração de antes; a validação antiga tinha dado 39 épocas). Ajuste de
+  S e F NÃO adotado: o melhor (b_S = +0,5, b_F = 0) sobe 0,2 ponto (regra:
+  >= 1). A validação cruzada não mede o F: 374 dos 414 F são do grupo 3 (208);
+  quando ele sai, o KAN acha 9% dos F. Teste (só registro): semente 0 AAMI
+  90,7% / 66,9% (S 81,2/46,2; V 91,9/87,4; F 80,4/14,3); 8 classes 75,0% /
+  42,6% (L 0,1%, R 13,7%). 5 sementes: 66,9 | 68,5 | 65,5 | 69,1 | 63,8 ->
+  66,8 ± 2,2 (64-69), antes 65,7 ± 4,0 (62-71). Acc 91,3 ± 1,0; S Se 74,5 ±
+  8,1 / +P 46,1 ± 5,2; V Se 91,3 ± 0,7 / +P 87,9 ± 4,5; F Se 75,2 ± 8,1 / +P
+  15,3 ± 2,2 (falsos F 1.379 a 1.872, antes 1.006 a 3.397); R 20,5 ± 10,3; L
+  0,2. Árvores entre sementes: RF 77,9 ± 1,4 (76-80), XGBoost sub. 78,9 ± 0,8
+  (78-80). Leitura: a média é a mesma (+1,1 ponto, t de Welch p = 0,61); o
+  desvio caiu de 4,0 para 2,2 e os falsos F ficaram estáveis, mas com 5
+  sementes a queda do desvio não se confirma (F(4,4) = 3,3, p = 0,14). A
+  distância para as árvores (~11 pontos) é maior que o ruído e vem do F: +P F
+  15 contra 79 do RF; dos falsos F da semente 0, 1.388 são N e 279 são L. A
+  época 10 está na borda da grade (10-40). KAN ~58 KB de flash. 126 min:
+  extração 7, diagnóstico 1, fase 1 101, fase 2 3, benchmark 1, sementes 14.
 
 - **Versões fixadas + 5 sementes do KAN** — commit 392c3a243 (versões em
   d0adab945). wfdb 5.12.0, physionet 0.11.0, micromlgen 1.1.28, pykan
