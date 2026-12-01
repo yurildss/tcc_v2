@@ -9,31 +9,29 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (código de b58785ca8; disparo manual com
-final = true)
-**Título:** Run final (FINAL=1): CNN1D e LSTM no benchmark
-
-**Objetivo:** os números do texto do TCC. Mesmo código e mesmos dados de
-b58785ca8; a única diferença é FINAL=1, que inclui CNN1D e LSTM no benchmark.
-O KAN fica congelado: a validação cruzada roda de novo e, como o treino é
-determinístico, deve escolher outra vez a 16-8 com 10 épocas, sem ajuste de
-S e F.
-
-**Conferências (definidas antes do run):**
-- Impressões digitais e tabela da fase 1 iguais às de b58785ca8; KAN 90,7% /
-  66,9%, XGBoost 95,4% / 77,0%, RF 93,8% / 77,8%; sementes 66,8 ± 2,2.
-  Qualquer diferença indica algo não determinístico: investigar antes de usar
-  os números.
-- CNN1D e LSTM: uma execução cada (sem sementes), 30 épocas, Adam 1e-3. O
-  estado guardado é o de menor loss nos 4 pacientes de validação, que também
-  estão no treino (na prática, perto da última época). São referência e não
-  entram em nenhuma decisão.
-- Tempo esperado: ~2h30 (CNN1D e LSTM levaram ~12 min nos runs antigos).
-
-**Depois do run:** os números do texto saem deste run, e a medição no ESP32
-usa os headers dele.
+Nenhum run em andamento. O último (o run final) está no Histórico. O próximo
+commit que dispara um run reescreve esta seção.
 
 ## Histórico
+
+- **Run final (FINAL=1): CNN1D e LSTM no benchmark** — disparo manual (final =
+  true) no commit b0fc55409, código de b58785ca8. Cache lido (chave
+  f49c8712413a5704). Conferências OK: as 20 impressões digitais, a tabela da
+  fase 1, o teste do KAN (90,7 / 66,9), do XGBoost (95,4 / 77,0) e do RF
+  (93,8 / 77,8), as 5 sementes (66,8 ± 2,2) e a variação das árvores
+  repetiram b58785ca8 exatamente. Novos (só registro; uma execução cada, 30
+  épocas): CNN1D AAMI 91,1% / 64,4% (S 27,0/45,8; V 98,4/74,1; F 68,8/31,7);
+  LSTM 83,1% / 51,1% (S 21,6/25,7; V 87,3/69,6; F 42,5/7,6). São os mesmos
+  de ba628c79a: as features não mudaram desde lá. 8 classes (Acc /
+  macro-F1): KAN 75,0 / 42,6; XGBoost 79,1 / 47,0; RF 75,7 / 44,9; CNN1D
+  80,9 / 46,8; LSTM 66,7 / 34,3. AAMI com todos os registros (macro-F1): KAN
+  71,1; XGBoost 76,0; RF 77,9; CNN1D 67,8; LSTM 50,2. Modelo salvo em Python
+  / inferência na CPU do Kaggle: KAN 93 KB / 0,070 ms; XGBoost 1.390 KB /
+  0,008 ms; RF 9.188 KB / 0,003 ms; CNN1D 147 KB / 0,014 ms; LSTM 72 KB /
+  0,156 ms. Headers: KAN 229 KB de texto (~58 KB de flash), XGBoost 1.415
+  KB, RF 11.982 KB. 155 min: extração 7, diagnóstico 1, fase 1 115 (a mesma
+  conta de b58785ca8 levou 101: a máquina variou ~13%), fase 2 3, benchmark
+  13, sementes 16.
 
 - **Fase 1 por validação cruzada por paciente + ponto de operação de S e F** —
   commit b58785ca8. Cache lido (chave f49c8712413a5704), etapas 1-4 puladas.
