@@ -217,7 +217,7 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
     y_val_nomes = nomes[y_val.numpy()] if usa_val else None
 
     hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
-            "val_se_S": [], "val_se_V": []}
+            "val_se_S": [], "val_se_V": [], "val_falsos_F": []}
     estados = []          # estado de cada época (fase 1), para restaurar a escolhida
 
     for ep in range(1, epocas + 1):
@@ -256,6 +256,9 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
             hist["val_acc"].append(v_acc); hist["val_f1_aami"].append(v_f1)
             hist["val_se_S"].append(v_aami.get("S", {}).get("Se", float("nan")))
             hist["val_se_V"].append(v_aami.get("V", {}).get("Se", float("nan")))
+            # Só registro: a validação tem 16 F, então o macro-F1 da seleção deixa
+            # o F de fora e não vê os alarmes falsos de F (N, S, V previstos como F).
+            hist["val_falsos_F"].append(int(np.sum((nomes[pv.numpy()] == "F") & (y_val_nomes != "F"))))
             sched.step(v_f1)
             estados.append({k: v.detach().clone() for k, v in model.state_dict().items()})
         if ep == 1:

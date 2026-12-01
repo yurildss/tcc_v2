@@ -9,39 +9,41 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (sobre o patch de velocidade)
-**Título:** KAN sem os escores de Huang (63 features)
+**Branch:** correcoes-consolidadas (sobre 9804d628e)
+**Título:** Escores de Huang de volta (regra da validação) + log dos falsos F na fase 1
 
-**Objetivo:** medir quanto os 3 escores de Huang et al. (2014, BioMed Eng
-OnLine 13:72) ajudam no AAMI. Eles entraram para L e R e não entregaram
-(ba628c79a: fora da amostra saem invertidos no treino; L 0%, R instável), e
-deixam o método mais difícil de defender (empilhamento, parte da decisão
-vinda de classificadores de outro artigo).
+**Objetivo:** aplicar a decisão do run 9804d628e e, de quebra, conferir o
+cache no Kaggle: com USAR_HUANG=1 o modelo é o mesmo de ba628c79a, então os
+números têm que sair IGUAIS aos dele, agora com as features lidas do cache.
 
-**O que muda em relação a ba628c79a:**
-- USAR_HUANG=0: o KAN, o XGBoost e o RF usam só as 63 features extraídas do
-  batimento. Nada mais muda (features, augment, configurações, épocas).
-- Velocidade: se o cache das features já existir, as etapas 1-4 são puladas;
-  se não, este run extrai tudo e cria o cache. CNN1D e LSTM não rodam.
-
-**Regra de decisão (definida ANTES do run; o teste não decide):**
-- Comparar o macro-F1 AAMI da VALIDAÇÃO na fase 1, configuração por
-  configuração, com o run com Huang (ba628c79a): base 77,4 | menor (16-8)
-  78,4 | grid 3 75,1 | regularização forte 77,6 | sem entropia 77,5 | sem
-  pesos de FN 76,7.
-- Se a melhor configuração sem Huang ficar a até 2 pontos de 78,4% (>= 76,4%,
-  a mesma tolerância do desempate da fase 1), os escores saem de vez: modelo
-  mais simples e sem a questão do empilhamento.
-- Se ficar abaixo de 76,4%, os escores ficam (fora da amostra) e o texto
-  explica por quê.
+**O que muda em relação a 9804d628e:**
+- USAR_HUANG=1 (66 features), como em ba628c79a.
+- Fase 1: coluna "falsos F" na tabela (batimentos N, S ou V da validação
+  previstos como F). Só registro, não entra na escolha. É a base para
+  corrigir a seleção, que hoje não vê os alarmes falsos de F.
 
 **O que olhar no log:**
-- "Escores de Huang DESLIGADOS" e 63 features.
-- Tabela da fase 1 contra os números acima.
-- Teste (só para registro): KAN AAMI contra 93,4% / 70,7%; XGBoost contra
-  95,4% / 77,0%.
+- "Features LIDAS DO CACHE" e as etapas 1-4 puladas (~75 min no total).
+- Números IGUAIS aos de ba628c79a: impressão digital da fase 1 (base)
+  0.6837251190 e da fase 2 0.8404747166; tabela da fase 1 (base 77,4 |
+  menor 78,4 | grid 3 75,1 | reg. forte 77,6 | sem entropia 77,5 | sem pesos
+  de FN 76,7); KAN AAMI 93,4% / 70,7%; XGBoost 95,4% / 77,0%; RF 93,8% /
+  77,8%.
+- Coluna "falsos F" da fase 1.
 
 ## Histórico
+
+- **KAN sem os escores de Huang (63 features)** — commit 9804d628e. Regra
+  definida antes do run: sem Huang, a melhor configuração precisava de
+  >= 76,4% na validação; deu 76,0% (reg. forte). Todas as 6 pioraram: base
+  77,4 -> 75,8 | menor 78,4 -> 75,7 | grid 3 75,1 -> 73,6 | reg. forte
+  77,6 -> 76,0 | sem entropia 77,5 -> 75,4 | sem pesos de FN 76,7 -> 75,8.
+  Decisão: os escores FICAM. Teste (só registro): KAN 91,2% / 66,8% (menor
+  16-8, 10 épocas; S 69,0/49,5; V 94,2/86,7; F 68,6/14,6 com 1.560 falsos F);
+  XGBoost 94,1 / 79,9 (S 84,3/51,8; F 72,7/55,7); RF 93,7 / 76,6. Cache das
+  features criado (chave 39282cea1bcf4b80, 201 MB). 111 min: ingest 11,
+  prepare 9, augment 13, extração 11, diagnóstico 2, fase 1 60, fase 2 3,
+  benchmark 1.
 
 - **Escores de Huang do treino fora da amostra** — commit ba628c79a.
   Hipótese não confirmada: fora da amostra, os escores dos pacientes de

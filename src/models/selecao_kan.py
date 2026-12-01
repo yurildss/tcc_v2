@@ -68,7 +68,8 @@ def main():
                        "melhor_epoca": r["best_epoch"],
                        "macro_f1_aami_val": r["best_f1"], "se_S_val": h["val_se_S"][k],
                        "se_V_val": h["val_se_V"][k], "acc_val": 100 * h["val_acc"][k],
-                       "acc_treino": 100 * h["train_acc"][k], "cfg": cfg})
+                       "acc_treino": 100 * h["train_acc"][k], "falsos_F_val": h["val_falsos_F"][k],
+                       "cfg": cfg})
         curvas[cfg["nome"]] = (h["val_f1_aami"], h["val_f1_suave"])
 
     tab = pd.DataFrame(linhas).sort_values("macro_f1_aami_val", ascending=False)
@@ -76,10 +77,13 @@ def main():
     print("FASE 1 — CONFIGURAÇÕES NOS PACIENTES DE VALIDAÇÃO (teste não usado)")
     print("=" * 86)
     print("macro-F1 AAMI (N, S, V) suavizado em 5 épocas; época mínima 10")
-    print(f"{'Configuração':<24}{'parâm.':>8}{'época':>7}{'F1-AAMI':>10}{'Se S':>8}{'Se V':>8}{'Acc val':>9}{'Acc treino':>12}")
+    print(f"{'Configuração':<24}{'parâm.':>8}{'época':>7}{'F1-AAMI':>10}{'Se S':>8}{'Se V':>8}{'Acc val':>9}"
+          f"{'Acc treino':>12}{'falsos F':>10}")
     for _, l in tab.iterrows():
         print(f"{l['config']:<24}{l['parametros']:>8}{l['melhor_epoca']:>7}{l['macro_f1_aami_val']:>9.1f}%"
-              f"{l['se_S_val']:>7.1f}%{l['se_V_val']:>7.1f}%{l['acc_val']:>8.1f}%{l['acc_treino']:>11.1f}%")
+              f"{l['se_S_val']:>7.1f}%{l['se_V_val']:>7.1f}%{l['acc_val']:>8.1f}%{l['acc_treino']:>11.1f}%"
+              f"{l['falsos_F_val']:>10d}")
+    print("falsos F = batimentos N, S ou V da validação previstos como F (só registro; não entra na escolha)")
     tab.drop(columns="cfg").round(2).to_csv(os.path.join(SAIDA, "selecao_kan.csv"), index=False)
 
     # Regra de desempate: dentro da tolerância, a menor configuração

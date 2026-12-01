@@ -43,10 +43,13 @@ export EXTRA_DB="${EXTRA_DB-svdb}"
 export HARMONIZAR_BANDA="${HARMONIZAR_BANDA:-0}"
 export FRAC_EXTRA="${FRAC_EXTRA:-0.5}"
 export SVDB_MAX_N="${SVDB_MAX_N:-500}"
-# USAR_HUANG=0         -> sem os 3 escores de Huang et al. (2014): o KAN usa só
-#   as 63 features extraídas do batimento (USAR_HUANG=1 volta aos 66). Não
-#   mexe no cache das features: os escores são calculados depois da extração.
-export USAR_HUANG="${USAR_HUANG:-0}"
+# USAR_HUANG=1 -> os 3 escores de Huang et al. (2014, BioMed Eng OnLine 13:72)
+#   entram como features 63-65 (66 no total), calculados fora da amostra no
+#   treino. Ficam pela regra definida antes do run 9804d628e: sem eles, a
+#   melhor configuração da fase 1 deu 76,0% na validação, abaixo do limite de
+#   76,4% (com eles, 78,4%), e as 6 configurações pioraram de 0,9 a 2,7 pontos.
+#   USAR_HUANG=0 tira os escores (63 features). Não mexe no cache das features.
+export USAR_HUANG="${USAR_HUANG:-1}"
 # SO_FIGURAS_V1=1 -> roda só ingest + prepare + figuras de V1 e para (~25 min).
 #   Para diagnóstico de dados, sem treinar nada. Volte para 0 no run seguinte.
 export SO_FIGURAS_V1="${SO_FIGURAS_V1:-0}"
