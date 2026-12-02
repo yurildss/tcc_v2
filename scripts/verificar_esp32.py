@@ -9,8 +9,10 @@
 #   KAN     : forward pass das B-splines em NumPy (float64), lendo os pesos do
 #             kan_model.h. É o mesmo espelho que o export confere contra o
 #             PyTorch (concordância de 100% no log do pipeline).
-#   XGBoost : as árvores do xgboost_model.h, com comparações em float32 como
-#             no C++ (o export confere esse espelho contra o xgboost.predict).
+#   XGBoost : as árvores do xgboost_model.h, com comparações e soma em
+#             float32 como no C++ (o export confere o espelho contra o
+#             xgboost.predict). Mostra também quantas amostras mudariam com a
+#             soma em float64.
 #   RF/base : sem referência por amostra; só a acurácia. (O C++ do
 #             micromlgen vota por maioria e o scikit-learn faz a média das
 #             probabilidades: o export mede essa diferença no log.)
@@ -129,14 +131,20 @@ def ler_xgboost(caminho):
     return base, [(classe_de[t], arvores[t]) for t in sorted(arvores)]
 
 
-def prever_xgboost(modelo, x):
+def prever_xgboost(modelo, x, tipo=np.float32):
+    """tipo=float32 reproduz o C++ (scores em float, somados na ordem das
+    árvores); tipo=float64 mostra o que muda se a soma fosse em dupla precisão."""
     base, arvores = modelo
-    s = base.copy()
+    s = base.astype(tipo)
     for classe, n in arvores:
         while n[0] == "no":
             n = n[3] if np.float32(x[n[1]]) < n[2] else n[4]
-        s[classe] += n[1]
-    return int(np.argmax(s))
+        s[classe] = tipo(s[classe] + tipo(n[1]))
+    best = 0
+    for i in range(1, len(s)):        # argmax como no C++ (o primeiro maior)
+        if s[i] > s[best]:
+            best = i
+    return best
 
 
 # ----------------------------------------------------------------------------
@@ -215,6 +223,10 @@ def main():
     acc_ref = 100.0 * np.mean(ref == y[idx])
     conc = 100.0 * np.mean(ref == esp)
     print(f"Acurácia da referência no PC (Python): {acc_ref:.2f}%")
+    if nome == "XGBoost":
+        ref64 = np.array([prever_xgboost(modelo, X[i], np.float64) for i in idx])
+        print(f"  (com a soma das árvores em float64: {100.0 * np.mean(ref64 == y[idx]):.2f}%; "
+              f"{int(np.sum(ref64 != ref))} amostra(s) mudam só pela precisão da soma)")
     print(f"Concordância ESP32 x Python, amostra por amostra: {conc:.2f}% "
           f"({int(np.sum(ref == esp))} de {len(idx)})")
     for j in np.flatnonzero(ref != esp)[:20]:

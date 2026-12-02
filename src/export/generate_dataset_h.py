@@ -17,6 +17,16 @@ import numpy as np
 LIMIT_KB = 256
 
 
+def _cf(v):
+    """Literal float de C++ com 9 algarismos significativos: o float32 lido no
+    ESP32 é exatamente o do Python. Com 6 casas decimais, um valor colado num
+    limiar de árvore podia mudar de lado (e a previsão junto)."""
+    t = f"{float(v):.9g}"
+    if not any(c in t for c in ".eEn"):
+        t += ".0"
+    return t + "f"
+
+
 def amostrar_estratificado(y, per_class, seed=42):
     """Índices com até `per_class` amostras de cada classe, em ordem de classe."""
     rng = np.random.default_rng(seed)
@@ -75,7 +85,7 @@ def generate_dataset_h(X_scaled, y, class_names, per_class=50, seed=42,
         f.write("};\n\n// Features escalonadas — prontas para predict_from_array()\n")
         f.write("const float dataset[NUM_SAMPLES][NUM_FEATURES] PROGMEM = {\n")
         for i, row in enumerate(X):
-            vals = ", ".join(f"{v:.6f}f" for v in row)
+            vals = ", ".join(_cf(v) for v in row)   # 9 dígitos: o float volta idêntico
             f.write(f"    /* [{i:4d}] cls={labels[i]} */ {{ {vals} }},\n")
         f.write("};\n\n// Rotulos verdadeiros\nconst int labels[NUM_SAMPLES] PROGMEM = {\n    ")
         f.write(",\n    ".join(", ".join(map(str, labels[i:i + 10])) for i in range(0, len(labels), 10)))
