@@ -13,6 +13,10 @@ on:
         description: 'Run final (CNN1D e LSTM no benchmark)'
         type: boolean
         default: false
+      rapido:
+        description: 'Só reproduzir o KAN escolhido (validação cruzada só da 16-8, sem sementes extras; ~1h10)'
+        type: boolean
+        default: false
 
 # Um notebook do Kaggle por branch: se chegar um push novo na mesma branch
 # enquanto o anterior ainda está sendo enviado, o envio antigo é cancelado.
@@ -40,6 +44,7 @@ jobs:
           SHA: ${{ github.sha }}
           MENSAGEM: ${{ github.event.head_commit.message }}
           FINAL_MANUAL: ${{ inputs.final }}
+          RAPIDO_MANUAL: ${{ inputs.rapido }}
         run: |
           python3 - <<'EOF'
           import json, os
@@ -48,6 +53,11 @@ jobs:
           # "[final]" na mensagem do commit (ou a opção do disparo manual): run
           # completo para o texto do TCC, com CNN1D e LSTM no benchmark.
           final = "[final]" in os.environ.get("MENSAGEM", "").lower() or os.environ.get("FINAL_MANUAL") == "true"
+          # Rápido: a validação cruzada roda só a 16-8 (as mesmas linhas da
+          # tabela do patch 10, que são determinísticas) e não há sementes
+          # extras. Reproduz o mesmo KAN em ~1h10 em vez de ~4h.
+          rapido = os.environ.get("RAPIDO_MANUAL") == "true"
+          prefixo = ("FINAL=1 " if final else "") + ("CV_CONFIGS='menor (16-8)' SEMENTES=0 " if rapido else "")
           old = "git clone https://github.com/yurildss/tcc_v2.git /kaggle/working/tcc_v2"
           new = (f"git clone --branch '{branch}' --single-branch "
                  f"https://github.com/yurildss/tcc_v2.git /kaggle/working/tcc_v2 "
@@ -67,7 +77,7 @@ jobs:
           # A pasta data/ (~110 mil CSVs) é apagada para a saída ficar pequena.
           run_old = "!bash scripts/run_pipeline.sh"
           run_new = (
-              f"!{'FINAL=1 ' if final else ''}bash scripts/run_pipeline.sh; echo $? > /tmp/pipeline_rc\n"
+              f"!{prefixo}bash scripts/run_pipeline.sh; echo $? > /tmp/pipeline_rc\n"
               "import shutil\n"
               "shutil.rmtree('data', ignore_errors=True)\n"
               "rc = int(open('/tmp/pipeline_rc').read())\n"
@@ -82,7 +92,7 @@ jobs:
                   trocas += 1
           assert trocas == 1, "Comando do pipeline não encontrado em play.ipynb"
           json.dump(nb, open(path, "w"), indent=1)
-          print(f"Kaggle vai rodar: branch={branch} commit={sha[:7]} final={final}")
+          print(f"Kaggle vai rodar: branch={branch} commit={sha[:7]} final={final} rapido={rapido}")
           EOF
 
       - name: Escolher o notebook do Kaggle (um por branch)

@@ -193,6 +193,26 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
 # =============================================================================
 # EXECUÇÃO
 # =============================================================================
+def salvar_teste_completo(model, class_names, X_test, y_test):
+    """Teste inteiro para rodar no ESP32 pela serial (scripts/teste_serial_esp32.py):
+    as features exatamente como o Python usou, rótulos, registros e as previsões
+    do Python (KAN e XGBoost) para conferir a fidelidade amostra por amostra.
+    Fica fora de data/, que é apagada no fim do run no Kaggle."""
+    r_test = np.load(os.path.join(SPLIT_DIR, "r_test.npy")).astype(str)
+    with torch.no_grad():
+        pred_kan = model(torch.tensor(X_test)).argmax(1).numpy()
+    extra = {}
+    try:
+        extra["pred_xgb"] = joblib.load(os.path.join(BENCH_DIR, "xgboost.pkl")).predict(X_test).astype(np.int16)
+    except Exception as e:
+        print(f"  AVISO: previsões do XGBoost não salvas ({type(e).__name__}: {e})")
+    caminho = os.path.join(HEADERS_DIR, "teste_completo.npz")
+    np.savez_compressed(caminho, X=X_test.astype(np.float32), y=y_test.astype(np.int16), r=r_test,
+                        classes=np.array(class_names), pred_kan=pred_kan.astype(np.int16), **extra)
+    print(f"  {caminho}: {len(y_test)} batimentos do teste, {X_test.shape[1]} features, "
+          f"{os.path.getsize(caminho) / 1e6:.1f} MB (para o teste completo no ESP32 pela serial)")
+
+
 def main():
     os.makedirs(HEADERS_DIR, exist_ok=True)
     encoder = joblib.load(os.path.join(HEADERS_DIR, "encoder.pkl"))
@@ -231,6 +251,9 @@ def main():
         except Exception as e:
             falhas.append(nome)
             print(f"  AVISO: {nome} não exportado ({type(e).__name__}: {e})")
+
+    titulo("Teste completo para o ESP32 (pela serial)")
+    salvar_teste_completo(model, class_names, X_test, y_test)
 
     print("\n  AVISO: CNN1D e LSTM não exportados — os exportadores originais foram escritos")
     print("  para arquiteturas diferentes das atuais em src/models/benchmark.py.")

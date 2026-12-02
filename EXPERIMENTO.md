@@ -9,8 +9,26 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (melhorias do KAN, 91ca15f36) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch:** correcoes-consolidadas (disparo manual com rapido = true)
+**Título:** Reproduzir o KAN escolhido e salvar o teste completo para o ESP32
+
+**Objetivo:** gerar o firmware/generated_headers/teste_completo.npz (features
+do teste, rótulos, registros e previsões do Python do KAN e do XGBoost) para
+rodar o teste inteiro no ESP32 pela serial (scripts/teste_serial_esp32.py).
+O modelo não muda.
+
+**Como:** o modo rápido roda a validação cruzada só com a "menor (16-8)", com
+as mesmas 2 sementes do patch 10 (CV_CONFIGS='menor (16-8)'), e sem sementes
+extras no teste (SEMENTES=0). As linhas da 16-8 na tabela são determinísticas,
+então a escolha tem que repetir a do patch 10.
+
+**Conferências (definidas antes do run):**
+- Validação cruzada da 16-8 igual à do patch 10 (58,8% na época 10); escolha:
+  16-8 com 10 épocas, comitê e ajuste de S e F não adotados.
+- Impressão digital da fase 2 igual à do run final; KAN 90,7 / 66,9 e XGBoost
+  95,4 / 77,0 no AAMI sem marcapasso.
+- teste_completo.npz gerado, com o mesmo número de batimentos do teste.
+- Tempo esperado: ~1h20 (validação cruzada ~55 min).
 
 ## Histórico
 
