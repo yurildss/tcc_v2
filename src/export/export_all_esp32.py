@@ -60,18 +60,28 @@ def exportar_random_forest(rf_model, encoder, output_path, X_amostras, y_amostra
     from micromlgen import port
     cpp_code = port(rf_model, classname="RFClassifier",
                     classmap={i: c for i, c in enumerate(encoder.classes_)})
+    # O micromlgen gera Eloquent::ML::Port::RFClassifier com predict(float*)
+    # NÃO estático; o wrapper usa uma instância (o predict não altera x).
     cpp_code += (
         "\n// ── Wrapper predict_from_array ──────────────────────────\n"
+        "static Eloquent::ML::Port::RFClassifier _rf_modelo;\n"
         "int predict_from_array(const float* input) {\n"
-        "    return RFClassifier::predict(input);\n"
+        "    return _rf_modelo.predict(const_cast<float*>(input));\n"
         "}\n"
     )
     with open(output_path, "w") as f:
         f.write(cpp_code)
     print(f"  Salvo em {output_path} ({os.path.getsize(output_path) / 1024:.1f} KB)")
+    # O C++ do micromlgen vota por maioria (cada árvore dá um voto à classe de
+    # maior contagem na folha); o scikit-learn faz a MÉDIA das probabilidades
+    # das árvores. As duas regras podem discordar: o espelho abaixo reproduz o
+    # C++ e mede quantas previsões mudam em relação ao Python.
     y_py = rf_model.predict(X_amostras)
-    print(f"  Acurácia Python nas {len(y_amostras)} amostras do dataset.h: "
-          f"{accuracy_score(y_amostras, y_py) * 100:.2f}%  (micromlgen é exato)")
+    votos = np.zeros((len(X_amostras), len(rf_model.classes_)), dtype=np.int64)
+    for arvore in rf_model.estimators_:
+        votos[np.arange(len(X_amostras)), arvore.predict(X_amostras).astype(np.int64)] += 1
+    y_es = rf_model.classes_[np.argmax(votos, axis=1)]
+    verificar("RandomForest (C++ vota por maioria; Python faz a média)", y_amostras, y_py, y_es)
 
 
 # =============================================================================
@@ -121,6 +131,14 @@ def _base_scores(booster, n_cls):
     return np.zeros(n_cls)
 
 
+def _cf(v):
+    """Literal float de C++: '%.9g' pode sair '3' ou '0', e '3f' não compila."""
+    t = f"{v:.9g}"
+    if not any(c in t for c in ".eEn"):
+        t += ".0"
+    return t + "f"
+
+
 def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
     titulo("Exportando XGBoost (árvores em if/else)")
     booster = xgb_model.get_booster()
@@ -138,9 +156,9 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
         if n is None:
             return f"{sp}return 0.0f;\n"
         if n[0] == "leaf":
-            return f"{sp}return {n[1]:.9g}f;\n"
+            return f"{sp}return {_cf(n[1])};\n"
         _, feat, thr, yes, no = n
-        return (f"{sp}if (input[{feat}] < {thr:.9g}f) {{\n" + emitir(nodes, yes, ind + 2)
+        return (f"{sp}if (input[{feat}] < {_cf(thr)}) {{\n" + emitir(nodes, yes, ind + 2)
                 + f"{sp}}} else {{\n" + emitir(nodes, no, ind + 2) + f"{sp}}}\n")
 
     L = ["// xgboost_model.h — gerado por src/export/export_all_esp32.py",
@@ -148,7 +166,7 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
          f"#define XGB_N_CLASSES  {n_cls}", f"#define XGB_N_FEATURES {n_feat}", ""]
     for t, nodes in enumerate(parsed):
         L += [f"static float xgb_tree_{t}(const float* input) {{", emitir(nodes).rstrip("\n"), "}", ""]
-    base_c = ", ".join(f"{b:.9g}f" for b in base)
+    base_c = ", ".join(_cf(b) for b in base)
     L += ["int predict_from_array(const float* input) {",
           f"    float scores[{n_cls}] = {{ {base_c} }};"]
     for t in range(len(parsed)):
