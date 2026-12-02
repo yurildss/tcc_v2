@@ -9,57 +9,33 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas
-**Título:** Melhorias do KAN escolhidas por validação cruzada: destilação do
-XGBoost, comitê e 2 sementes por grupo
-
-**Objetivo:** diminuir a distância para o XGBoost (77,0% contra 66,8% ± 2,2 do
-KAN) sem usar o teste. Pelo macro-F1 de cada classe, a distância vem quase toda
-do F (5,6 pontos), depois do S (2,4), do V (1,5) e do N (0,6).
-
-**O que muda em relação a b58785ca8:**
-- Destilação (src/models/professor.py): o KAN aprende também com as
-  probabilidades do XGBoost do benchmark (mesmos hiperparâmetros e features).
-  Cada probabilidade vem de um XGBoost que não viu o paciente da linha: 5
-  grupos de pacientes para a fase 2 e as sementes; na validação cruzada, para
-  o grupo de fora k, só os outros 4 grupos (o grupo k não entra em nada que
-  treina o KAN que o avalia; 20 ajustes). Perda: (1 - alfa) x perda original +
-  alfa x KL(professor || KAN) + regularização, T = 1. Sem destilação, a perda
-  e a ordem dos lotes são as de antes (impressões digitais conferidas).
-- Validação cruzada: 4 candidatas, todas 16-8 (17.472 parâmetros): menor
-  (16-8), menor sem pesos de FN, menor + destilação 50%, menor + destilação
-  90%. 2 sementes por grupo (antes 1). Épocas 5, 10, ..., 40 (antes a partir
-  de 10; a escolhida foi a 10, na borda). A base e a "sem pesos de FN" (32-16)
-  saem: em b58785ca8 ficaram a até 2 pontos e a regra escolheu a 16-8.
-- O professor aparece na validação cruzada (só registro): KAN e XGBoost no
-  mesmo protocolo, sem o teste.
-- Comitê: logits médios de KANs de sementes diferentes. Sementes no teste: 6
-  (0 a 5), e os comitês 0+1+2 e 3+4+5 (só registro).
-
-**Regras de decisão (definidas ANTES do run; o teste não decide):**
-1. Destilação: a melhor linha (configuração x época) com destilação contra a
-   melhor sem, pelo macro-F1 AAMI médio das 2 sementes; adotada se superar por
-   >= 1 ponto. Senão, só as sem destilação concorrem (e vice-versa).
-2. Entre as que concorrem: a melhor; entre as que ficam a até 2 pontos dela, a
-   de menos parâmetros (aqui todas iguais) e, nela, a melhor época.
-3. Comitê de 3: adotado se, na escolhida, os logits médios das 2 sementes
-   superarem a média delas sozinhas em >= 1 ponto. Se adotado, o próximo patch
-   exporta os 3 KANs para o ESP32 (~175 KB de flash) e o benchmark mostra o
-   comitê como KAN principal; só depois vem o run final.
-4. Ajuste de S e F: como antes (>= 1 ponto), no modelo adotado.
-
-**Ressalvas:** o F do DS1 vem quase todo do 208, então a validação cruzada mal
-mede o F, justamente onde a destilação pode ajudar. Escolher entre 4
-configurações x 8 épocas tem algum otimismo de seleção, menor com 2 sementes.
-
-**O que olhar no log:**
-- Linha do professor na validação cruzada; tabela da validação cruzada (4 x 8
-  linhas); linha "Destilação: ..."; tabela do comitê; ponto de operação.
-- Teste (só registro): KAN, 6 sementes, comitês 0+1+2 e 3+4+5; RF e XGBoost.
-- Tempo esperado: ~4h40 (validação cruzada ~3h40: 4 x 2 x 5 treinos de ~5,5
-  min; professor ~10 min; sementes ~20 min). Limite do job: 5h50.
+Nenhum run em andamento. O último (melhorias do KAN, 91ca15f36) está no
+Histórico. O próximo commit que dispara um run reescreve esta seção.
 
 ## Histórico
+
+- **Melhorias do KAN pela validação cruzada: destilação, comitê e 2 sementes
+  por grupo** — commit 91ca15f36. NADA ADOTADO; o KAN principal é o mesmo do
+  run final (impressões digitais da fase 2 e das sementes 1-4 iguais, ~58 KB
+  de flash). Validação cruzada (média de 2 sementes): menor (16-8) 58,8% na
+  época 10 (com 1 semente, em b58785ca8, 59,8%); menor sem pesos de FN 58,6%
+  (época 10); destilação 50% 59,6% (época 25); destilação 90% 59,0% (época
+  35). Destilação: +0,8 ponto sobre a melhor sem (regra: >= 1) -> NÃO
+  adotada. Com destilação a +P de S sobe (52 -> 72%) e a Se de S cai (44 ->
+  40%), e o F some (Se 0-3%): o professor, sem o grupo do 208, quase não
+  acha F (Se 1,2%, +P 6,6%) e ensina isso ao KAN. Comitê de 2 na escolhida:
+  +0,9 (regra: >= 1) -> NÃO adotado (na "sem pesos de FN" seria +1,3, mas
+  ela não foi a escolhida). Ajuste de S e F: +0,0 -> NÃO adotado. Professor
+  (XGBoost) na validação cruzada, mesmo protocolo: 57,7% (S 41,2/61,2; V
+  95,3/77,2; F 1,2/6,6), abaixo do KAN (58,8%): no DS1 os dois empatam; a
+  distância de ~10 pontos só aparece no teste (DS2). Teste (só registro):
+  KAN 90,7 / 66,9 (igual); 6 sementes 66,7 ± 2,0 (64-69; a semente 5 deu
+  66,4); comitês 0+1+2 = 68,1 e 3+4+5 = 68,0 (as sementes sozinhas: 67,0 e
+  66,4), ou seja, no teste o comitê daria ~+1,3, perto do que a validação
+  cruzada mostrou (+0,9); a regra fica como foi escrita. Árvores (6
+  sementes): RF 78,2 ± 1,5; XGBoost sub. 78,4 ± 1,5. 237 min: extração 7,
+  diagnóstico 1, fase 1 207 (professor 2,3), fase 2 3, benchmark 1,
+  sementes 18.
 
 - **Run final (FINAL=1): CNN1D e LSTM no benchmark** — disparo manual (final =
   true) no commit b0fc55409, código de b58785ca8. Cache lido (chave
