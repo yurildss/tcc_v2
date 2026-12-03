@@ -9,28 +9,21 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch:** correcoes-consolidadas (disparo manual com rapido = true)
-**Título:** Reproduzir o KAN escolhido e salvar o teste completo para o ESP32
-
-**Objetivo:** gerar o firmware/generated_headers/teste_completo.npz (features
-do teste, rótulos, registros e previsões do Python do KAN e do XGBoost) para
-rodar o teste inteiro no ESP32 pela serial (scripts/teste_serial_esp32.py).
-O modelo não muda.
-
-**Como:** o modo rápido roda a validação cruzada só com a "menor (16-8)", com
-as mesmas 2 sementes do patch 10 (CV_CONFIGS='menor (16-8)'), e sem sementes
-extras no teste (SEMENTES=0). As linhas da 16-8 na tabela são determinísticas,
-então a escolha tem que repetir a do patch 10.
-
-**Conferências (definidas antes do run):**
-- Validação cruzada da 16-8 igual à do patch 10 (58,8% na época 10); escolha:
-  16-8 com 10 épocas, comitê e ajuste de S e F não adotados.
-- Impressão digital da fase 2 igual à do run final; KAN 90,7 / 66,9 e XGBoost
-  95,4 / 77,0 no AAMI sem marcapasso.
-- teste_completo.npz gerado, com o mesmo número de batimentos do teste.
-- Tempo esperado: ~1h20 (validação cruzada ~55 min).
+Nenhum run em andamento. O último (o rápido do teste completo) está no
+Histórico. O próximo commit que dispara um run reescreve esta seção.
 
 ## Histórico
+
+- **Modo rápido: reproduzir o KAN e salvar o teste completo para o ESP32** —
+  disparo manual (rapido = true) no commit d40550363. Conferências OK: cache
+  lido (f49c8712413a5704); as linhas da 16-8 na validação cruzada são
+  idênticas às do patch 10 (58,8% na época 10); escolhida a 16-8 com 10
+  épocas, comitê (+0,9) e ajuste (+0,0) não adotados; impressão digital da
+  fase 2 igual à do run final (loss época 1 = 0,8404747166); teste AAMI sem
+  marcapasso igual (KAN 90,7 / 66,9; XGBoost 95,4 / 77,0; RF 93,8 / 77,8).
+  teste_completo.npz: 53.737 batimentos do teste (todos os registros), 66
+  features, 10,4 MB, no artefato kaggle-output (id 15668795819). 64 min:
+  extração 8, diagnóstico 1, fase 1 51, fase 2 3, benchmark 1, export 0,3.
 
 - **Melhorias do KAN pela validação cruzada: destilação, comitê e 2 sementes
   por grupo** — commit 91ca15f36. NADA ADOTADO; o KAN principal é o mesmo do
