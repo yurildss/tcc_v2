@@ -35,7 +35,15 @@ from src.analysis.aami import avaliar_aami, relatorio_aami  # noqa: E402
 
 def conectar(porta, baud):
     import serial   # pyserial
-    s = serial.Serial(porta, baud, timeout=5)
+    from serial.tools import list_ports
+    try:
+        s = serial.Serial(porta, baud, timeout=5)
+    except serial.SerialException as e:
+        portas = [f"  {p.device}  ({p.description})" for p in list_ports.comports()]
+        raise SystemExit(f"Não consegui abrir a porta {porta}: {e}\n"
+                         + ("Portas encontradas neste computador:\n" + "\n".join(portas) if portas
+                            else "Nenhuma porta serial encontrada: a placa está conectada pelo USB?")
+                         + "\nSe a porta certa aparece mas dá 'acesso negado', feche o Monitor Serial da Arduino IDE.")
     time.sleep(2.0)                 # abrir a porta reinicia a maioria das placas
     s.reset_input_buffer()
     for _ in range(5):
