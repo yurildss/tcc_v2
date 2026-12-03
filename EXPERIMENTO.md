@@ -14,6 +14,28 @@ Histórico. O próximo commit que dispara um run reescreve esta seção.
 
 ## Histórico
 
+- **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
+  (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
+  headers dos runs b0fc55409 e d40550363 (KAN e XGBoost idênticos).
+  (1) firmware/medicao_esp32, 400 amostras do dataset.h (50 por classe):
+  sketch base 379.824 bytes, KAN 440.864 (+61.040 = 59,6 KB), XGBoost
+  751.088 (+371.264 = 362,6 KB); RAM estática pela queda do heap total: KAN
+  528 bytes (os dois buffers de 66 floats), XGBoost 248; nenhum usa heap;
+  tempo médio KAN 4.654 us, XGBoost 8.088 us. Acurácia KAN 52,00% (= Python);
+  XGBoost 51,25% (Python 51,75%: 2 amostras, efeito das 6 casas decimais do
+  dataset.h, já corrigido). (2) firmware/teste_serial_esp32, teste inteiro
+  (53.737 batimentos) pela serial a 921600 baud: concordância ESP32 x Python
+  de 100% nos dois modelos (53.737 de 53.737), o que também mostra que as 2
+  amostras do item 1 vieram do arredondamento do dataset.h e não da placa.
+  Medido na placa: AAMI sem marcapasso KAN 90,74% / 66,94% e XGBoost 95,41% /
+  77,05% (iguais ao Python); AAMI com todos os registros KAN 90,81 / 71,14 e
+  XGBoost 92,88 / 76,00 (Q, marcapasso: Se 91,4% no KAN e 60,8% no
+  XGBoost); 8 classes KAN 74,95 / 42,60 e XGBoost 79,09 / 47,00. Tempo no
+  teste inteiro: KAN 4.645 us (4.623 a 4.681), XGBoost 8.114 us (6.947 a
+  8.950). O XGBoost, 9x mais rápido no PC, é 1,7x mais lento no ESP32:
+  provavelmente porque 363 KB de código de árvores rodam da flash por um cache
+  de 32 KB.
+
 - **Modo rápido: reproduzir o KAN e salvar o teste completo para o ESP32** —
   disparo manual (rapido = true) no commit d40550363. Conferências OK: cache
   lido (f49c8712413a5704); as linhas da 16-8 na validação cruzada são
