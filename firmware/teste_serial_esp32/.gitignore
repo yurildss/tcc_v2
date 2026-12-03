@@ -1,2 +1,4 @@
 # headers gerados pelo pipeline (copiados dos artefatos do run)
 *.h
+# teste completo do artefato do run (10 MB)
+*.npz

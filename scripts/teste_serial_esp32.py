@@ -92,6 +92,10 @@ def main():
     ap.add_argument("--limite", type=int, help="só os primeiros N batimentos (para testar a conexão)")
     a = ap.parse_args()
 
+    if not os.path.exists(a.dados):
+        raise SystemExit(f"Arquivo não encontrado: {a.dados}\n"
+                         "Use o caminho do teste_completo.npz que veio no zip do artefato, por exemplo:\n"
+                         "  --dados firmware/teste_serial_esp32/teste_completo.npz  (se você o copiou para lá)")
     d = np.load(a.dados)
     X, y, r = d["X"].astype(np.float32), d["y"].astype(np.int64), d["r"].astype(str)
     classes = np.array([str(c) for c in d["classes"]])
