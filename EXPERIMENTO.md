@@ -9,7 +9,30 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (kan-prevalencia-real) está no Histórico.
+**Branch kan-entropia-cruzada: o KAN com entropia cruzada simples, medido no
+teste.** Base: kan-prevalencia-real (9c9300b). Pedido do Yuri (5/12/2026) para
+saber o resultado da troca da perda.
+
+ESCOLHA FEITA DEPOIS DE VER O TESTE. No registro do run 47457037213, a
+"menor + entropia cruzada" com 25 épocas deu 72,4 de macro-F1 AAMI sem
+marcapasso no teste (uma semente), contra 65,0 da escolhida; na validação
+cruzada ela ficou 1,6 ponto abaixo (49,2 contra 50,8). Este run não decide
+nada: mede a troca com mais sementes, para o texto dizer o que ela dá e que
+foi escolhida olhando o teste.
+
+O que muda: SELECAO=fixa (src/models/config_fixa.py) pula a fase 1 e fixa
+"menor + entropia cruzada" (16-8, perda = entropia cruzada sem pesos, sem
+label smoothing, sem F-beta e focal, lambda_ent = 0; mesma regularização das
+splines) com 25 épocas, a melhor época dela nas duas avaliações da validação
+cruzada de 47457037213. Sem comitê, sem extrapolação constante, tau = 0.
+O resto é igual: benchmark, 6 sementes (com os comitês de 3, só registro),
+registro no teste (grade de tau no KAN e no XGBoost; a 16-8 com 10 épocas
+retreinada com a semente 0 deve repetir 66,9) e o export para o ESP32 (o
+header do KAN muda; o teste_completo.npz sai no artefato).
+
+O que conferir: (a) a fase 2 da entropia cruzada com a semente 0 repete o
+72,4 do registro anterior; (b) a média e o desvio das 6 sementes; (c) a 16-8
+com 10 épocas no registro repete 66,9; (d) a fidelidade do export.
 
 ## Histórico
 

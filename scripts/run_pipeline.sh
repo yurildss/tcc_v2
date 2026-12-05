@@ -147,11 +147,17 @@ export OMP_NUM_THREADS="${KAN_THREADS}" MKL_NUM_THREADS="${KAN_THREADS}" MKL_CBW
 # SELECAO=cv (padrão): fase 1 por validação cruzada nos 24 pacientes de treino
 #   (src/models/cv_kan.py; escolhe configuração, épocas e o ajuste dos logits
 #   de S e F). SELECAO=val: a fase 1 antiga, nos 4 pacientes de validação.
-SELECAO="${SELECAO:-cv}"
+#   SELECAO=fixa: sem fase 1; KAN_FIXA e KAN_FIXA_EPOCAS (src/models/config_fixa.py).
+# Branch kan-entropia-cruzada: o padrão aqui é "fixa" (entropia cruzada, 25
+# épocas), para medir no teste a troca da perda decidida depois de ver o teste.
+SELECAO="${SELECAO:-fixa}"
 rm -f firmware/generated_headers/kan_config.json
 if [ "${SELECAO}" = "cv" ]; then
     echo "6a/7 - FASE 1: escolha do KAN por validação cruzada (5 grupos de pacientes)"
     python3 -m src.models.cv_kan
+elif [ "${SELECAO}" = "fixa" ]; then
+    echo "6a/7 - FASE 1 PULADA: configuração fixa (KAN_FIXA='${KAN_FIXA:-menor + entropia cruzada}', ${KAN_FIXA_EPOCAS:-25} épocas)"
+    python3 -m src.models.config_fixa
 else
     echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
     python3 -m src.models.selecao_kan
