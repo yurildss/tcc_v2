@@ -9,32 +9,39 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch kan-entropia-cruzada: o KAN com entropia cruzada simples, medido no
-teste.** Base: kan-prevalencia-real (9c9300b). Pedido do Yuri (5/12/2026) para
-saber o resultado da troca da perda.
-
-ESCOLHA FEITA DEPOIS DE VER O TESTE. No registro do run 47457037213, a
-"menor + entropia cruzada" com 25 épocas deu 72,4 de macro-F1 AAMI sem
-marcapasso no teste (uma semente), contra 65,0 da escolhida; na validação
-cruzada ela ficou 1,6 ponto abaixo (49,2 contra 50,8). Este run não decide
-nada: mede a troca com mais sementes, para o texto dizer o que ela dá e que
-foi escolhida olhando o teste.
-
-O que muda: SELECAO=fixa (src/models/config_fixa.py) pula a fase 1 e fixa
-"menor + entropia cruzada" (16-8, perda = entropia cruzada sem pesos, sem
-label smoothing, sem F-beta e focal, lambda_ent = 0; mesma regularização das
-splines) com 25 épocas, a melhor época dela nas duas avaliações da validação
-cruzada de 47457037213. Sem comitê, sem extrapolação constante, tau = 0.
-O resto é igual: benchmark, 6 sementes (com os comitês de 3, só registro),
-registro no teste (grade de tau no KAN e no XGBoost; a 16-8 com 10 épocas
-retreinada com a semente 0 deve repetir 66,9) e o export para o ESP32 (o
-header do KAN muda; o teste_completo.npz sai no artefato).
-
-O que conferir: (a) a fase 2 da entropia cruzada com a semente 0 repete o
-72,4 do registro anterior; (b) a média e o desvio das 6 sementes; (c) a 16-8
-com 10 épocas no registro repete 66,9; (d) a fidelidade do export.
+Nenhum run em andamento. O último (kan-entropia-cruzada) está no Histórico.
 
 ## Histórico
+
+- **KAN com entropia cruzada, medido no teste (escolha feita DEPOIS de ver o
+  teste)** — branch kan-entropia-cruzada, commit f16ba79, run 47529866394
+  (44 min; artefato kaggle-output 15939060783, com o kan_model.h novo e o
+  teste_completo.npz). SELECAO=fixa: "menor + entropia cruzada" (16-8), 25
+  épocas (a melhor dela na CV de 47457037213), sem fase 1, sem ajustes.
+  Conferências OK: cache lido (4c27c9cf8f6fb7e9); a semente 0 repete o 72,4
+  do registro anterior; a 16-8 com 10 épocas retreinada no registro repete
+  90,7 / 66,9 e a impressão digital 0,8404747166.
+  Teste, AAMI sem marcapasso (semente 0, o modelo exportado): 94,8 / 72,4;
+  N 95,9/98,7, S 70,1/68,2, V 95,3/92,4, F 68,3/18,7; 1.155 falsos F (a 16-8
+  tinha 1.872). AAMI com todos os registros: 94,8 / 77,1 (Q, marcapasso, Se
+  95,1%). 8 classes: 78,2 / 46,7; L 0,0%, R 12,5%, f 19,9%, B 51,9% (1.616 B
+  viram f).
+  6 sementes: 70,4 ± 1,9 (67,2 a 72,4); a 16-8 com a perda combinada dava
+  66,7 ± 2,0 (6 sementes, d40550363). A semente 0 é a melhor das 6. Variam
+  muito Se S (70 a 89), Se F (54 a 82) e Se R (13 a 45). Comitês de 3 (só
+  registro): 74,2 (0+1+2) e 73,6 (3+4+5). XGBoost 77,0; RF 78,2 ± 1,5;
+  XGBoost sub. 78,4 ± 1,5.
+  Registro: extrapolação constante 72,6 (+0,2); prior no KAN 73,9 (tau
+  0,25), 72,9 (0,5), 65,1 (1); no XGBoost 84,8 (0,75). Export: 14.840 floats
+  (~58 KB de flash, header de 229 KB), concordância PyTorch x espelho do C++
+  de 100%. Ainda não medido na placa.
+  Leitura: a perda combinada (F-beta com beta 2, focal, pesos de FN, label
+  smoothing e entropia) era responsável por boa parte dos alarmes falsos do
+  KAN: com entropia cruzada a +P de S vai de 46 para 63-68 e a de F de 14
+  para 12-23, a Se cai pouco e a média sobe ~3,7 pontos. A distância para o
+  XGBoost cai de ~10 para ~6,6 pontos. Como a troca foi escolhida olhando o
+  teste, o texto precisa dizer isso (a CV, com as duas avaliações, preferia a
+  perda combinada: 50,8 x 49,2 e 58,8 x 56,7).
 
 - **Validação cruzada com a prevalência real + prior, extrapolação constante,
   entropia cruzada e pacientes equilibrados** — branch kan-prevalencia-real,
