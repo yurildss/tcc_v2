@@ -9,58 +9,44 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch kan-prevalencia-real: validação cruzada com a prevalência real +
-correção do prior, extrapolação constante, entropia cruzada e pacientes
-equilibrados.** Base: correcoes-consolidadas (5b7363b). Regras escritas antes do
-run.
-
-Problema: a validação cruzada da fase 1 avaliava só os batimentos originais que
-estão no X_train, e o augment corta o N para 10 mil. No grupo 4 (101, 112, 122,
-209) a CV avaliava 1.254 dos ~9.500 N. No teste entram todos. Um alarme falso
-vindo de um N pesava ~7 vezes menos na CV do que no teste, e 1.388 dos ~1.900
-falsos F do KAN no teste vêm de N. Hipótese: é por isso que KAN e XGBoost
-empatam na CV (58,8 x 57,7) e o XGBoost abre ~10 pontos no teste, e por isso a
-CV rejeitou o ajuste de F (+2,1 no teste em e8641ac86) e o comitê (+1,3).
-
-O que muda:
-- Extração: conjunto novo cv_orig = todos os batimentos originais dos 24
-  pacientes de treino do MIT-BIH (sem augment, sem SVDB), com os escores de
-  Huang do projetor ajustado sem o grupo do paciente. O cache das features muda
-  de chave (VERSAO_FORMATO 2) e a extração roda uma vez; os outros conjuntos
-  saem iguais (conferência: impressões digitais e a tabela antiga da 16-8).
-- Fase 1 (cv_kan.py): cada grupo de fora é avaliado em TODOS os seus originais
-  (prevalência real). A avaliação antiga continua impressa, só registro.
-- Candidatas (2 sementes, 40 épocas): menor (16-8) [referência]; menor +
-  entropia cruzada (sem F-beta, focal, pesos, label smoothing e entropia);
-  menor + pacientes equilibrados (lotes sorteados com peso
-  n(paciente, classe)^-0,5).
-- Pós-processamentos medidos nos mesmos modelos, sem treinar de novo
-  (src/models/kan_extras.py): extrapolação constante (entrada de cada camada
-  presa à faixa do treino) e correção do prior, logits + tau * [log pi_real -
-  log pi_treino], com pi_real dos originais do MIT-BIH dos outros grupos
-  (Saerens et al., 2002; Menon et al., 2021).
-- XGBoost do benchmark na mesma CV, nas duas avaliações (só registro).
-
-Regras (todas no macro-F1 AAMI N/S/V/F sem marcapasso da CV com prevalência
-real, média de 2 sementes), nesta ordem:
-1. Configuração e época: a melhor; uma candidata nova só substitui a 16-8 se
-   superar a melhor linha dela em >= 1 ponto.
-2. Extrapolação constante: adotada se subir >= 1 ponto.
-3. Comitê: adotado se subir >= 1 ponto.
-4. Prior: tau em {0, 0,25, 0,5, 0,75, 1}; o melhor tau é adotado se subir >= 1
-   ponto sobre tau = 0 (empate: o menor).
-5. b_S e b_F em cima disso: só se subirem >= 1 ponto.
-O teste não entra em nenhuma decisão. No fim, só registro: cada opção no teste
-(benchmark_resultados/registro_variantes.csv), "KAN aj" e "XGBoost aj" (o
-XGBoost com o mesmo tau) no benchmark. O que for adotado ainda não vai para o
-ESP32: a exportação do ajuste (bias da última camada) e da extrapolação
-constante fica para o patch seguinte.
-
-O que conferir: (a) a tabela antiga da 16-8 repete 58,8% na época 10; (b) a
-CV nova mostra o XGBoost acima do KAN (se não mostrar, a hipótese cai);
-(c) quais regras adotaram algo e o "KAN aj" no teste.
+Nenhum run em andamento. O último (kan-prevalencia-real) está no Histórico.
 
 ## Histórico
+
+- **Validação cruzada com a prevalência real + prior, extrapolação constante,
+  entropia cruzada e pacientes equilibrados** — branch kan-prevalencia-real,
+  commit 75a8cd1, run 47457037213 (4 h 27 min: fase 1 179 min, sementes 24).
+  Conferências OK: cache refeito (VERSAO_FORMATO 2); as 10 impressões digitais
+  da 16-8 na CV e a da fase 2 (0,8404747166) iguais às de antes; a avaliação
+  antiga repete 58,8% na época 10. cv_orig: 55.042 batimentos (50.698 sem
+  marcapasso); N por grupo 6.634 / 7.935 / 6.896 / 7.116 / 9.486, contra
+  883 / 1.025 / 917 / 902 / 1.254 na avaliação antiga.
+  HIPÓTESE NÃO CONFIRMADA: com a prevalência real os dois caem ~8 pontos e
+  continuam empatados, KAN 50,8% (16-8, época 5) e XGBoost 50,1% (na
+  avaliação antiga, 58,8 e 58,4). Os falsos F na CV são parecidos (KAN 564,
+  XGBoost 496). A distância do teste não vem da prevalência do N; vem dos
+  pacientes do teste.
+  Decisões (prevalência real): 1. 16-8 com 5 épocas, 50,8% (entropia
+  cruzada 49,2% na época 25; pacientes equilibrados 50,7% na época 5);
+  2. extrapolação constante -0,0 -> NÃO; 3. comitê +0,3 -> NÃO; 4. prior: o
+  melhor é tau 0 (0,25: 50,6%; 1: 47,8%) -> NÃO; 5. b_S/b_F +0,0 -> NÃO. Só a
+  época mudou (5 em vez de 10).
+  Teste: KAN 88,9 / 65,0 (com 10 épocas era 90,7 / 66,9); 6 sementes
+  63,6 ± 1,8 (61,4 a 66,1; antes 66,7 ± 2,0). XGBoost igual (95,4 / 77,0).
+  Só registro no teste (semente 0, macro-F1 AAMI sem marcapasso):
+  extrapolação constante 65,1 (+0,1: os falsos F do KAN não vêm de
+  extrapolação); prior no KAN 67,6 (tau 0,25), 66,6 (0,5), 52,9 (1); prior
+  no XGBoost 81,4 (0,25), 84,4 (0,5), 84,8 (0,75), 82,3 (1); KAN com entropia
+  cruzada (25 épocas) 72,4, com os falsos F caindo de 2.620 para 1.155 e a +P
+  de S subindo de 47,5 para 68,2; pacientes equilibrados 62,3 (4.266 falsos
+  F). De novo a CV e o teste discordam: no teste a entropia cruzada e o
+  prior ajudam, na CV não.
+  Para o TCC: a correcoes-consolidadas continua sendo a referência (66,9).
+  Achados para a Discussão: (i) a CV com a prevalência real não reproduz a
+  distância do teste; (ii) a extrapolação constante não muda nada, então a
+  explicação "o KAN extrapola" não se sustenta; (iii) no teste a entropia
+  cruzada corta os falsos F pela metade, mas a CV não mostra isso. Adotar a
+  entropia cruzada agora seria escolher pelo teste.
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
