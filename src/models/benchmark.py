@@ -292,24 +292,28 @@ def main():
             registrar_modelo("KAN", y_test, preds_kan, t_inf_kan, KAN_STATE_PATH)
             print("✅ KAN avaliada com sucesso.")
 
-            # O mesmo KAN com os logits de S (A) e F deslocados por b_S e b_F,
-            # escolhidos na fase 1 (validação cruzada: src/models/cv_kan.py; ou
-            # só b_F na validação antiga: selecao_kan.py). O teste não entra na
-            # escolha; o modelo exportado continua sem o ajuste.
+            # O mesmo KAN com o que a fase 1 adotou (src/models/cv_kan.py):
+            # extrapolação constante, correção do prior (tau) e b_S/b_F nos
+            # logits de S (A) e F (src/models/kan_extras.py). O teste não entra
+            # na escolha; o modelo exportado continua sem esses ajustes.
             from src.models.kan_config import carregar_config
+            from src.models.kan_extras import logits_finais, vetor_ajuste
             _cfg = carregar_config()
-            b_S = float(_cfg.get("ajuste_logit_S", 0.0))
-            b_F = float(_cfg.get("ajuste_logit_F", 0.0))
-            if b_S != 0.0 or b_F != 0.0:
-                out_aj = out_kan.clone()
-                out_aj[:, class_names.index("A")] += b_S
-                out_aj[:, class_names.index("F")] += b_F
+            _v = vetor_ajuste(_cfg, class_names)
+            if _v is not None or _cfg.get("extrapolacao_constante"):
+                X_tr_t = torch.tensor(X_train, dtype=torch.float32).to(device)
+                out_aj = logits_finais(kan_model, X_test_t, _cfg, class_names, X_treino=X_tr_t)
                 preds_aj = torch.argmax(out_aj, dim=1).cpu().numpy()
-                print(f"\n[KAN aj] mesmo KAN com os logits de S {b_S:+.1f} e de F {b_F:+.1f} "
-                      f"(escolhidos na fase 1, sem o teste)")
+                print(f"\n[KAN aj] mesmo KAN com o que a fase 1 adotou (sem o teste): extrapolação constante "
+                      f"{'sim' if _cfg.get('extrapolacao_constante') else 'não'} | tau do prior "
+                      f"{float(_cfg.get('tau_prior', 0.0)):.2f} | b_S {float(_cfg.get('ajuste_logit_S', 0.0)):+.1f} "
+                      f"| b_F {float(_cfg.get('ajuste_logit_F', 0.0)):+.1f}")
+                if _v is not None:
+                    print("         vetor somado aos logits: "
+                          + " ".join(f"{c} {v:+.2f}" for c, v in zip(class_names, _v)))
                 registrar_modelo("KAN aj", y_test, preds_aj, t_inf_kan, KAN_STATE_PATH)
             else:
-                print("\n[KAN aj] a fase 1 não adotou ajuste dos logits de S e F")
+                print("\n[KAN aj] a fase 1 não adotou nenhum ajuste (extrapolação, prior, b_S, b_F)")
         except Exception as e:
             print(f"⚠️ Não foi possível avaliar a KAN: {e}")
     else:
@@ -326,6 +330,19 @@ def main():
     preds_xgb = xgb.predict(X_test)
     t_inf_xgb = time.time() - t0
     registrar_modelo("XGBoost", y_test, preds_xgb, t_inf_xgb, xgb_path)
+
+    # O XGBoost com a mesma correção do prior que a fase 1 adotou para o KAN
+    # (mesmo delta e mesmo tau), para a comparação ficar justa. Só registro.
+    try:
+        from src.models.kan_config import carregar_config
+        _cfg = carregar_config()
+        _tau = float(_cfg.get("tau_prior", 0.0))
+        if _tau and _cfg.get("delta_prior") is not None:
+            lp = np.log(np.maximum(xgb.predict_proba(X_test), 1e-12)) + _tau * np.asarray(_cfg["delta_prior"])
+            print(f"\n[XGBoost aj] mesmo XGBoost com a correção do prior da fase 1 (tau {_tau:.2f})")
+            registrar_modelo("XGBoost aj", y_test, lp.argmax(1), t_inf_xgb, xgb_path)
+    except Exception as e:
+        print(f"⚠️ XGBoost aj não avaliado: {e}")
 
     # --- 4.3 Random Forest ---
     print("\n[RandomForest] A treinar...")

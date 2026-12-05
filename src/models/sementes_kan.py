@@ -12,7 +12,14 @@
 # Saída: tabela por semente + média e desvio padrão, e
 #        benchmark_resultados/sementes_kan.csv
 #
-# O "KAN aj" (logits de S e F + b_S e b_F da fase 1) aparece ao lado.
+# O "KAN aj" (o que a fase 1 adotou: extrapolação constante, correção do
+# prior e b_S/b_F; src/models/kan_extras.py) aparece ao lado.
+#
+# No fim, SÓ REGISTRO (REGISTRO_VARIANTES=0 desliga): cada opção que a fase 1
+# testou, medida no teste (o modelo principal sem ajuste, com extrapolação
+# constante e com cada tau; as outras configurações da validação cruzada,
+# retreinadas com a semente 0 na melhor época delas; e o XGBoost do benchmark
+# com cada tau). Serve para ver se a validação cruzada e o teste concordam.
 #
 # Comitê (só registro): logits médios de 3 sementes seguidas da lista (0+1+2,
 # 3+4+5, ...). Se a fase 1 adotou o comitê ("comite": 3 no kan_config.json), os
@@ -36,7 +43,8 @@ import pandas as pd
 import torch
 
 from src.analysis.aami import avaliar_aami
-from src.models.kan_config import build_kan, carregar_config
+from src.models.kan_config import CONFIG_PADRAO, build_kan, carregar_config
+from src.models.kan_extras import faixas_por_camada, logits_finais, logits_limitados, vetor_ajuste
 from src.models.kan_treino import configurar_determinismo, treinar_kan
 from src.models.professor import N_GRUPOS, probs_fase2
 
@@ -63,6 +71,7 @@ def main():
         print("SEMENTES=0: só o modelo principal (nada a fazer aqui).")
         return
     configurar_determinismo()
+    r_train = np.load(os.path.join(SPLIT_DIR, "r_train.npy"))
     nomes = np.array(joblib.load("firmware/generated_headers/encoder.pkl").classes_).astype(str)
     X = torch.tensor(np.load(os.path.join(SPLIT_DIR, "X_train.npy")), dtype=torch.float32)
     y = torch.tensor(np.load(os.path.join(SPLIT_DIR, "y_train.npy")), dtype=torch.long)
@@ -70,16 +79,15 @@ def main():
     y_test = np.load(os.path.join(SPLIT_DIR, "y_test.npy"))
     r_test = np.load(os.path.join(SPLIT_DIR, "r_test.npy"))
     cfg = carregar_config()
-    b_S = float(cfg.get("ajuste_logit_S", 0.0))
-    b_F = float(cfg.get("ajuste_logit_F", 0.0))
-    iA, iF = int(np.where(nomes == "A")[0][0]), int(np.where(nomes == "F")[0][0])
     comite = int(cfg.get("comite", 1))
+    tem_aj = vetor_ajuste(cfg, nomes) is not None or bool(cfg.get("extrapolacao_constante"))
     print(f"Sementes {sementes} | configuração '{cfg['nome']}' | {cfg['epocas']} épocas | "
           f"destilação {cfg.get('destilacao_alfa', 0.0)} | comitê adotado: {comite} | "
-          f"ajuste dos logits (KAN aj): S {b_S:+.1f}, F {b_F:+.1f}")
+          f"KAN aj: extrapolação constante {'sim' if cfg.get('extrapolacao_constante') else 'não'}, "
+          f"tau do prior {float(cfg.get('tau_prior', 0.0)):.2f}, b_S {float(cfg.get('ajuste_logit_S', 0.0)):+.1f}, "
+          f"b_F {float(cfg.get('ajuste_logit_F', 0.0)):+.1f}")
     p_prof = None
     if float(cfg.get("destilacao_alfa", 0.0)) > 0:
-        r_train = np.load(os.path.join(SPLIT_DIR, "r_train.npy"))
         p_prof = probs_fase2(X.numpy(), y.numpy(), nomes[y.numpy()], r_train, N_GRUPOS, len(nomes))
 
     linhas = []
@@ -93,7 +101,8 @@ def main():
         else:
             print(f"\n[semente {s}] treino da fase 2")
             model = treinar_kan(X, y, cfg, list(nomes), cfg["epocas"], seed=s,
-                                imprimir_cada=cfg["epocas"], prefixo="   ", p_prof=p_prof)["model"]
+                                imprimir_cada=cfg["epocas"], prefixo="   ", p_prof=p_prof,
+                                pacientes=r_train)["model"]
             origem = "retreinado"
             if comite > 1 and 1 <= s < comite:
                 caminho = STATE_PATH.replace("kan_best_state.pt", f"kan_comite_{s}.pt")
@@ -103,10 +112,10 @@ def main():
         with torch.no_grad():
             logits = model(X_test).numpy()
         logits_de[s] = logits
+        if s == 0:
+            model0 = model
         m = metricas(nomes, y_test, logits, r_test)
-        lg = logits.copy()
-        lg[:, iA] += b_S
-        lg[:, iF] += b_F
+        lg = logits_finais(model, X_test, cfg, nomes, X_treino=X).numpy() if tem_aj else logits
         m_aj = metricas(nomes, y_test, lg, r_test)
         linhas.append({"semente": s, "origem": origem, **m,
                        "macro_f1_aj": m_aj["macro_f1"], "Se_S_aj": m_aj["Se_S"], "+P_F_aj": m_aj["+P_F"],
@@ -153,6 +162,68 @@ def main():
 
     if os.environ.get("SEMENTES_ARVORES", "1") == "1":
         arvores(sementes, X.numpy(), y.numpy(), X_test.numpy(), y_test, r_test, nomes, tab)
+
+    if os.environ.get("REGISTRO_VARIANTES", "1") == "1" and 0 in logits_de:
+        registro_variantes(cfg, nomes, X, y, r_train, X_test, y_test, r_test, model0)
+
+
+def registro_variantes(cfg, nomes, X, y, r_train, X_test, y_test, r_test, model0):
+    """SÓ REGISTRO, no teste: o que cada opção testada na fase 1 daria aqui,
+    para comparar com o que a validação cruzada mostrou. Nada é escolhido."""
+    from src.models.cv_kan import CATALOGO, GRADE_TAU
+    linhas = []
+
+    def reg(modelo, variante, lg):
+        linhas.append({"modelo": modelo, "variante": variante, **metricas(nomes, y_test, lg, r_test)})
+
+    delta = cfg.get("delta_prior")
+    delta = None if delta is None else np.asarray(delta)
+    model0.eval()
+    with torch.no_grad():
+        base = model0(X_test).numpy()
+    reg(f"KAN '{cfg['nome']}' (principal)", "sem ajuste", base)
+    reg(f"KAN '{cfg['nome']}' (principal)", "extrapolação constante",
+        logits_limitados(model0, X_test, faixas_por_camada(model0, X)).numpy())
+    if delta is not None:
+        for tau in GRADE_TAU[1:]:
+            reg(f"KAN '{cfg['nome']}' (principal)", f"prior, tau {tau:.2f}", base + tau * delta)
+
+    extra_de = {c["nome"]: c for c in CATALOGO}
+    for nome, ep in (cfg.get("cv_melhores") or {}).items():
+        if nome == cfg["nome"] or nome not in extra_de:
+            continue
+        cfg_v = {**CONFIG_PADRAO, **extra_de[nome], "epocas": int(ep)}
+        t0 = time.time()
+        print(f"\n[registro] '{nome}': fase 2 com a semente 0 e {ep} épocas (a melhor dela na validação cruzada)")
+        m_v = treinar_kan(X, y, cfg_v, list(nomes), int(ep), seed=0, imprimir_cada=int(ep), prefixo="   ",
+                          pacientes=r_train)["model"]
+        m_v.eval()
+        with torch.no_grad():
+            lv = m_v(X_test).numpy()
+        reg(f"KAN '{nome}'", f"sem ajuste ({ep} épocas)", lv)
+        if delta is not None and float(cfg.get("tau_prior", 0.0)):
+            reg(f"KAN '{nome}'", f"prior, tau {float(cfg['tau_prior']):.2f}", lv + float(cfg["tau_prior"]) * delta)
+        print(f"[registro] '{nome}': {(time.time() - t0) / 60:.1f} min")
+
+    from xgboost import XGBClassifier
+    xgb = XGBClassifier(n_estimators=100, max_depth=5, tree_method="hist").fit(X.numpy(), y.numpy())
+    lx = np.log(np.maximum(xgb.predict_proba(X_test.numpy()), 1e-12))
+    reg("XGBoost (benchmark)", "sem ajuste", lx)
+    if delta is not None:
+        for tau in GRADE_TAU[1:]:
+            reg("XGBoost (benchmark)", f"prior, tau {tau:.2f}", lx + tau * delta)
+
+    col = [("acc", "Acc"), ("macro_f1", "F1-mac"), ("Se_S", "Se S"), ("+P_S", "+P S"), ("Se_V", "Se V"),
+           ("+P_V", "+P V"), ("Se_F", "Se F"), ("+P_F", "+P F"), ("falsos_F", "falsos F"), ("Se_R", "Se R")]
+    print("\n" + "=" * 132)
+    print("SÓ REGISTRO — cada opção da fase 1 no TESTE (AAMI sem marcapasso; Se R: 8 classes). Nada é escolhido aqui.")
+    print("=" * 132)
+    print(f"{'modelo':<42}{'variante':<26}" + "".join(f"{t:>9}" for _, t in col))
+    for l in linhas:
+        print(f"{l['modelo'][:41]:<42}{l['variante'][:25]:<26}" + "".join(
+            f"{l[c]:>9d}" if c == "falsos_F" else f"{l[c]:>9.1f}" for c, _ in col))
+    pd.DataFrame(linhas).to_csv("benchmark_resultados/registro_variantes.csv", index=False)
+    print("Tabela salva em benchmark_resultados/registro_variantes.csv")
 
 
 def arvores(sementes, X, y, X_test, y_test, r_test, nomes, tab_kan):

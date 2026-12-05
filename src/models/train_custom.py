@@ -48,7 +48,8 @@ def main():
         nomes = np.array(class_names).astype(str)
         p_prof = probs_fase2(X.numpy(), y.numpy(), nomes[y.numpy()], r_train, N_GRUPOS, len(class_names))
         print(f"Destilação: alfa = {cfg['destilacao_alfa']}, T = {cfg.get('destilacao_T', 1.0)}")
-    r = treinar_kan(X, y, cfg, class_names, cfg["epocas"], prefixo="   ", p_prof=p_prof)
+    r = treinar_kan(X, y, cfg, class_names, cfg["epocas"], prefixo="   ", p_prof=p_prof,
+                    pacientes=r_train)
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
     torch.save(r["model"].state_dict(), STATE_PATH)
     print(f"Modelo final salvo em {STATE_PATH}")

@@ -9,8 +9,56 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch kan-prevalencia-real: validação cruzada com a prevalência real +
+correção do prior, extrapolação constante, entropia cruzada e pacientes
+equilibrados.** Base: correcoes-consolidadas (5b7363b). Regras escritas antes do
+run.
+
+Problema: a validação cruzada da fase 1 avaliava só os batimentos originais que
+estão no X_train, e o augment corta o N para 10 mil. No grupo 4 (101, 112, 122,
+209) a CV avaliava 1.254 dos ~9.500 N. No teste entram todos. Um alarme falso
+vindo de um N pesava ~7 vezes menos na CV do que no teste, e 1.388 dos ~1.900
+falsos F do KAN no teste vêm de N. Hipótese: é por isso que KAN e XGBoost
+empatam na CV (58,8 x 57,7) e o XGBoost abre ~10 pontos no teste, e por isso a
+CV rejeitou o ajuste de F (+2,1 no teste em e8641ac86) e o comitê (+1,3).
+
+O que muda:
+- Extração: conjunto novo cv_orig = todos os batimentos originais dos 24
+  pacientes de treino do MIT-BIH (sem augment, sem SVDB), com os escores de
+  Huang do projetor ajustado sem o grupo do paciente. O cache das features muda
+  de chave (VERSAO_FORMATO 2) e a extração roda uma vez; os outros conjuntos
+  saem iguais (conferência: impressões digitais e a tabela antiga da 16-8).
+- Fase 1 (cv_kan.py): cada grupo de fora é avaliado em TODOS os seus originais
+  (prevalência real). A avaliação antiga continua impressa, só registro.
+- Candidatas (2 sementes, 40 épocas): menor (16-8) [referência]; menor +
+  entropia cruzada (sem F-beta, focal, pesos, label smoothing e entropia);
+  menor + pacientes equilibrados (lotes sorteados com peso
+  n(paciente, classe)^-0,5).
+- Pós-processamentos medidos nos mesmos modelos, sem treinar de novo
+  (src/models/kan_extras.py): extrapolação constante (entrada de cada camada
+  presa à faixa do treino) e correção do prior, logits + tau * [log pi_real -
+  log pi_treino], com pi_real dos originais do MIT-BIH dos outros grupos
+  (Saerens et al., 2002; Menon et al., 2021).
+- XGBoost do benchmark na mesma CV, nas duas avaliações (só registro).
+
+Regras (todas no macro-F1 AAMI N/S/V/F sem marcapasso da CV com prevalência
+real, média de 2 sementes), nesta ordem:
+1. Configuração e época: a melhor; uma candidata nova só substitui a 16-8 se
+   superar a melhor linha dela em >= 1 ponto.
+2. Extrapolação constante: adotada se subir >= 1 ponto.
+3. Comitê: adotado se subir >= 1 ponto.
+4. Prior: tau em {0, 0,25, 0,5, 0,75, 1}; o melhor tau é adotado se subir >= 1
+   ponto sobre tau = 0 (empate: o menor).
+5. b_S e b_F em cima disso: só se subirem >= 1 ponto.
+O teste não entra em nenhuma decisão. No fim, só registro: cada opção no teste
+(benchmark_resultados/registro_variantes.csv), "KAN aj" e "XGBoost aj" (o
+XGBoost com o mesmo tau) no benchmark. O que for adotado ainda não vai para o
+ESP32: a exportação do ajuste (bias da última camada) e da extrapolação
+constante fica para o patch seguinte.
+
+O que conferir: (a) a tabela antiga da 16-8 repete 58,8% na época 10; (b) a
+CV nova mostra o XGBoost acima do KAN (se não mostrar, a hipótese cai);
+(c) quais regras adotaram algo e o "KAN aj" no teste.
 
 ## Histórico
 

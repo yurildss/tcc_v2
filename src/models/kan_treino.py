@@ -189,6 +189,16 @@ def destilacao_loss(logits, p_prof, T):
 
 
 def construir_perda(cfg, num_classes):
+    if cfg.get("perda") == "ce":
+        # Entropia cruzada simples, sem pesos, sem label smoothing e sem F-beta
+        # ou focal: testa se a perda orientada à sensibilidade é o que gera os
+        # alarmes falsos (a regularização das splines continua a mesma).
+        def perda_ce(logits, targets, model, p_prof=None):
+            assert p_prof is None, "perda 'ce' sem destilação"
+            l_reg = (spline_l1_loss(model) * cfg["lambda_l1"] + spline_l2_loss(model) * cfg["lambda_l2"]
+                     + entropy_reg_loss(logits) * cfg["lambda_ent"])
+            return F.cross_entropy(logits, targets) + l_reg
+        return perda_ce
     w = weights_from_fn(FN_OBSERVADOS, num_classes) if cfg.get("pesos_fn", True) else None
     fbeta = FBetaLoss(num_classes, beta=BETA, smoothing=LABEL_SMOOTH, weight=w)
     focal = FocalLossPerClass(num_classes, gamma_per_class=GAMMA_POR_CLASSE,
@@ -208,8 +218,28 @@ def construir_perda(cfg, num_classes):
     return total_loss
 
 
+def pesos_por_paciente(y, pacientes, alfa):
+    """Peso de amostragem de cada linha: n(paciente, classe) ** -alfa, depois
+    normalizado para que cada classe mantenha o seu total (o equilíbrio entre
+    classes do augment não muda). alfa = 0: igual ao sorteio de sempre;
+    alfa = 1: dentro de cada classe, todos os pacientes pesam o mesmo;
+    alfa = 0,5: o peso de um paciente cresce com a raiz do nº de batimentos
+    dele (o 208, com 374 dos 414 F originais e os sintéticos derivados deles,
+    deixa de dominar a classe)."""
+    y = np.asarray(y)
+    pac = np.array([str(p).split("_")[0] for p in pacientes])
+    chave = np.char.add(np.char.add(y.astype(str), "|"), pac)
+    _, inv, cont = np.unique(chave, return_inverse=True, return_counts=True)
+    w = cont[inv].astype(np.float64) ** (-alfa)
+    for c in np.unique(y):
+        m = y == c
+        w[m] *= m.sum() / w[m].sum()
+    return w
+
+
 def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
-                seed=0, imprimir_cada=10, prefixo="", ao_fim_da_epoca=None, p_prof=None):
+                seed=0, imprimir_cada=10, prefixo="", ao_fim_da_epoca=None, p_prof=None,
+                pacientes=None):
     """Treina um KAN. Com X_val: guarda o estado da época de maior macro-F1
     AAMI na validação. Sem X_val: devolve o estado da última época.
     ao_fim_da_epoca(ep, model): chamada no fim de cada época, com o modelo em
@@ -241,9 +271,21 @@ def treinar_kan(X_tr, y_tr, cfg, class_names, epocas, X_val=None, y_val=None,
         tensores = (X_tr, y_tr, p_prof)
     else:
         tensores = (X_tr, y_tr)     # a ordem dos lotes é a mesma nos dois casos
-    loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(*tensores),
-                                         batch_size=cfg["batch_size"], shuffle=True,
-                                         generator=torch.Generator().manual_seed(seed))
+    alfa_pac = float(cfg.get("equilibrio_pacientes", 0.0))
+    if alfa_pac > 0:
+        # Sorteio com reposição pelos pesos por paciente (pesos_por_paciente);
+        # cada época tem o mesmo nº de linhas que o treino.
+        assert pacientes is not None and len(pacientes) == len(X_tr), "equilíbrio sem os pacientes"
+        w = pesos_por_paciente(y_tr.numpy(), pacientes, alfa_pac)
+        amostrador = torch.utils.data.WeightedRandomSampler(
+            torch.as_tensor(w, dtype=torch.double), num_samples=len(X_tr), replacement=True,
+            generator=torch.Generator().manual_seed(seed))
+        loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(*tensores),
+                                             batch_size=cfg["batch_size"], sampler=amostrador)
+    else:
+        loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(*tensores),
+                                             batch_size=cfg["batch_size"], shuffle=True,
+                                             generator=torch.Generator().manual_seed(seed))
     y_val_nomes = nomes[y_val.numpy()] if usa_val else None
 
     hist = {"epoch": [], "train_loss": [], "train_acc": [], "val_acc": [], "val_f1_aami": [],
