@@ -35,3 +35,6 @@ __pycache__/
 # cache de features (src/features/cache_features.py, .github/scripts/kaggle_cache.py)
 cache_out/
 cache_ds/
+
+# KANs treinadas por src/extensao
+resultados_extensao/*.pt
