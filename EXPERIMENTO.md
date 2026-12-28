@@ -9,27 +9,36 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch e4-sem-202: o teste com e sem o registro 202 (E4 do plano do
-orientador).** Base: correcoes-consolidadas (5b7363b). Os registros 201 e 202
-são do mesmo paciente; na divisão de de Chazal et al. (2004), o 201 fica no
-treino (DS1) e o 202 no teste (DS2).
-
-O que muda: só o benchmark.py. Cada modelo é avaliado também sem os
-batimentos do 202, com as mesmas previsões (nada é treinado de novo para
-isso), e o log ganha a tabela "E4 — TESTE COM E SEM O REGISTRO 202" (AAMI
-sem marcapasso com Se e +P de S, V e F; AAMI com todos os registros; 8
-classes), salva em benchmark_resultados/e4_com_e_sem_202.csv. Nenhuma decisão
-depende do resultado.
-
-O run: disparo manual com rapido (só a 16-8 na fase 1, que escolhe a mesma
-KAN de 10 épocas; sem sementes) e final (CNN1D e LSTM no benchmark), para ter
-os cinco modelos da tabela do TCC. Conferência: as linhas "com 202" devem
-repetir a tabela principal (KAN 90,7 / 66,9; XGBoost 95,4 / 77,0; RF 93,8 /
-77,8; CNN1D 91,1 / 64,4; LSTM 83,1 / 51,1). Como o KAN e o XGBoost deram 100%
-de concordância entre Python e ESP32, as linhas "sem 202" valem também para
-a placa.
+Nenhum run em andamento. O último (E4, sem o registro 202) está no Histórico.
 
 ## Histórico
+
+- **E4: o teste com e sem o registro 202** — branch e4-sem-202, commit
+  ab7864a, run 52394547275 (disparo manual rápido + final, 72 min; cache
+  lido, fase 1 escolheu a 16-8 com 10 épocas, 58,8%). As linhas "com 202"
+  repetem a tabela principal nos cinco modelos. Sem o 202 saem 2.115
+  batimentos (AAMI sem marcapasso, 21 registros do DS2). Mesmas previsões,
+  nada retreinado.
+
+  | Modelo | Macro-F1 com 202 | sem 202 | Diferença | +P de S com / sem |
+  |---|---|---|---|---|
+  | KAN | 66,9 | 69,1 | +2,2 | 46,2 / 53,0 |
+  | XGBoost | 77,0 | 78,0 | +1,0 | 56,5 / 57,1 |
+  | Random Forest | 77,8 | 79,0 | +1,2 | 37,8 / 42,2 |
+  | CNN1D | 64,4 | 64,8 | +0,4 | 45,8 / 45,4 |
+  | LSTM | 51,1 | 51,2 | +0,1 | 25,7 / 25,1 |
+
+  AAMI com todos os registros, com / sem 202: KAN 71,1 / 72,8; XGBoost
+  76,0 / 76,7; RF 77,9 / 78,9; CNN1D 67,8 / 68,2; LSTM 50,2 / 50,3. Oito
+  classes (macro-F1): KAN 42,6 / 43,6; XGBoost 47,0 / 47,4; RF 44,9 / 45,5;
+  CNN1D 46,8 / 47,0; LSTM 34,3 / 34,3.
+  Leitura: tirar o 202 não piora nenhum modelo; todos sobem um pouco. Ter o
+  201 no treino não deu vantagem no 202: o 202 é um registro difícil, e no
+  KAN boa parte do ganho vem dos alarmes falsos de S (a +P de S sobe 6,8
+  pontos). A distância entre KAN e XGBoost cai de 10,1 para 8,9 pontos. Os
+  resultados com o 202, os da tabela principal, são o lado conservador. Como
+  KAN e XGBoost têm 100% de concordância Python x ESP32, os números sem o
+  202 valem também para a placa.
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
