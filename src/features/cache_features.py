@@ -33,7 +33,11 @@ from importlib import metadata
 
 import numpy as np
 
-VERSAO_FORMATO = 1
+# 2: entra o conjunto cv_orig (todos os batimentos originais dos 24 pacientes
+#    de treino do MIT-BIH, sem augment e sem o corte do N), usado para avaliar
+#    a validação cruzada da fase 1 com a prevalência real. A chave muda e a
+#    extração roda de novo uma vez; os outros conjuntos saem iguais.
+VERSAO_FORMATO = 2
 
 # Todo código que influencia as features. Mudou um deles -> chave nova.
 ARQUIVOS_CHAVE = [
@@ -64,8 +68,35 @@ CONJUNTOS = [
     ("train_full", "Train final (fase 2 — 24 pacientes):"),
     ("val",        "Val:"),
     ("test",       "Test:"),
+    ("cv_orig",    "Originais dos 24 pacientes de treino (avaliação da validação cruzada):"),
 ]
 RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# cv_orig: os batimentos ORIGINAIS dos 24 pacientes de treino do MIT-BIH, todos
+# (o augment corta o N para 10 mil; aqui ele fica inteiro, como no teste). A
+# SVDB fica de fora: a validação cruzada avalia só pacientes do MIT-BIH.
+TRAIN_FULL_ORIG = os.path.join(RAIZ, "data/processed/train_full_orig")
+
+
+def montar_cv_orig(dataset_root):
+    """Cria dataset_root/cv_orig/<classe>/ com links para os arquivos do
+    MIT-BIH em data/processed/train_full_orig (saída do split)."""
+    import shutil
+    from src.features.extract import record_from_filename
+    destino = os.path.join(dataset_root, "cv_orig")
+    if os.path.exists(destino):
+        shutil.rmtree(destino)
+    n = 0
+    for cls in sorted(os.listdir(TRAIN_FULL_ORIG)):
+        origem = os.path.join(TRAIN_FULL_ORIG, cls)
+        if not os.path.isdir(origem):
+            continue
+        os.makedirs(os.path.join(destino, cls), exist_ok=True)
+        for f in sorted(os.listdir(origem)):
+            if f.endswith(".csv") and int(record_from_filename(f)) < 300:
+                os.symlink(os.path.abspath(os.path.join(origem, f)), os.path.join(destino, cls, f))
+                n += 1
+    print(f"cv_orig: {n} batimentos originais do MIT-BIH (24 pacientes de treino) em {destino}")
 
 
 def _sha(caminho):
@@ -161,6 +192,7 @@ def carregar_ou_extrair(dataset_root):
         return out
 
     from src.features.extracao import build_dataset
+    montar_cv_orig(dataset_root)
     out = {}
     for nome, titulo in CONJUNTOS:
         print(titulo)

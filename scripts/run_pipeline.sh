@@ -78,6 +78,20 @@ export FINAL="${FINAL:-0}"
 export SEMENTES="${SEMENTES:-0 1 2 3 4 5}"
 export BENCH_DL="${BENCH_DL:-$FINAL}"
 DIAGNOSTICO="${DIAGNOSTICO:-auto}"
+# EXTENSAO (branch calibracao-e-fan): scripts de src/extensao rodados depois da
+#   extração, na ordem, como "modulo" ou "modulo:argumentos". Eles leem as
+#   pastas de CSV dos batimentos (cv_orig, test, train_full), que só existem
+#   quando as etapas 1-4 rodam; por isso o cache é desligado. EXTENSAO_SO=1
+#   para o pipeline depois deles (a KAN, o benchmark e o export não mudam
+#   nesta branch). EXTENSAO="" volta ao pipeline normal.
+#   Run 1: só os pacientes de treino (DS1); o DS2 (--teste) fica para depois
+#   da regra no EXPERIMENTO.md, como pede o src/extensao/LEIA-ME.md.
+EXTENSAO="${EXTENSAO-calibracao fan sinal:--curva}"
+EXTENSAO_SO="${EXTENSAO_SO:-1}"
+if [ -n "${EXTENSAO}" ]; then
+    export USAR_CACHE=0
+    DIAGNOSTICO="${DIAGNOSTICO_EXTENSAO:-0}"
+fi
 if [ "${SO_FIGURAS_V1}" = "1" ] || [ "${DIAGNOSTICO}" = "1" ]; then
     export USAR_CACHE=0
 fi
@@ -123,6 +137,28 @@ fi
 echo "5/7 - Extract + build pipeline"
 python3 scripts/wrap_pipeline_kan.py
 tempo "extração de features"
+
+if [ -n "${EXTENSAO}" ]; then
+    echo "5.1/7 - Extensão (src/extensao): ${EXTENSAO}"
+    for item in ${EXTENSAO}; do
+        modulo="${item%%:*}"
+        args=""
+        if [ "${item}" != "${modulo}" ]; then args="${item#*:}"; args="${args//,/ }"; fi
+        echo "=================================================================="
+        echo "  python3 -m src.extensao.${modulo} ${args}"
+        echo "=================================================================="
+        # shellcheck disable=SC2086
+        python3 -m "src.extensao.${modulo}" ${args}
+        tempo "extensão ${modulo} ${args}"
+    done
+    if [ "${EXTENSAO_SO}" = "1" ]; then
+        echo "Pipeline interrompido de propósito depois da extensão (EXTENSAO_SO=1) em $(( (SECONDS - INICIO_TOTAL) / 60 )) min."
+        echo
+        echo "Resultados acima referem-se a:"
+        descrever_experimento
+        exit 0
+    fi
+fi
 
 echo "5.5/7 - Diagnóstico das features de QRS, RR e V1 (DIAGNOSTICO=${DIAGNOSTICO})"
 if [ "${DIAGNOSTICO}" != "0" ] && [ "${CACHE_HIT}" = "0" ]; then

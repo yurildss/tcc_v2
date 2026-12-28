@@ -9,8 +9,30 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch calibracao-e-fan, run 1: calibração por paciente e FAN nos
+pacientes de treino (DS1), para conferir a tabela do orientador.** Base:
+correcoes-consolidadas (5b7363b) + o commit do orientador (a2dd842, pasta
+src/extensao). O DS2 não é usado neste run.
+
+O que muda em relação à correcoes-consolidadas:
+- Extração: entra o conjunto cv_orig (todos os batimentos originais dos 24
+  pacientes de treino do MIT-BIH, sem o corte do N), trazido da branch
+  kan-prevalencia-real (75a8cd1, só cache_features.py e pipeline_kan.py). Os
+  scripts de src/extensao leem X_cvorig.npy e a pasta cv_orig. Os outros
+  conjuntos saem iguais (em 47457037213 as impressões digitais da 16-8 na CV e
+  na fase 2 não mudaram).
+- run_pipeline.sh: EXTENSAO roda, depois da extração, "calibracao", "fan" e
+  "sinal --curva" (src/extensao/LEIA-ME.md, passos 1, 4 e 5, só DS1), com o
+  cache desligado (os scripts leem as pastas de CSV), e para ali
+  (EXTENSAO_SO=1). A fase 1, a KAN, o benchmark e o export não rodam e não
+  mudam.
+
+O que conferir: o passo 1 deve reproduzir a tabela de referência do LEIA-ME
+(F1 médio de N, S e V: 66,7 sem calibração; 82,9 em todas as camadas +
+memória; Se de V ausente 88 e 90), com pequenas diferenças entre
+computadores. Se bater, a regra do LEIA-ME entra neste arquivo num commit e
+o run 2 faz "calibracao --teste" uma única vez. Se a diferença for grande, o
+Yuri fala com o orientador antes do run 2.
 
 ## Histórico
 

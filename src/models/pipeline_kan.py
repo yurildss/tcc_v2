@@ -71,6 +71,10 @@ X_train, y_train, r_train, J_train = _c["train"]
 X_full,  y_full,  r_full,  J_full  = _c["train_full"]
 X_val,   y_val,   r_val,   J_val   = _c["val"]
 X_test,  y_test,  r_test,  J_test  = _c["test"]
+# Todos os batimentos originais dos 24 pacientes de treino do MIT-BIH (sem o
+# corte do N): é onde a validação cruzada da fase 1 avalia cada grupo de fora,
+# com a mesma prevalência das classes que o teste tem (src/models/cv_kan.py).
+X_cvo,   y_cvo,   r_cvo,   J_cvo   = _c["cv_orig"]
 del _c
 
 # ---- Escores de Huang: um projetor por fase, ajustado só nos batimentos
@@ -95,23 +99,31 @@ def ajustar_huang(J, y, r, nome):
 N_GRUPOS_HUANG = 5
 
 
-def escores_fora_da_amostra(J, y, r, proj_todos, nome):
+def escores_fora_da_amostra(J, y, r, proj_todos, nome, J_extra=None, r_extra=None):
+    """J_extra/r_extra (opcional): outras linhas dos MESMOS pacientes (o
+    conjunto cv_orig); cada uma recebe o escore do projetor ajustado sem o
+    grupo do seu paciente, como as linhas de treino desse grupo."""
     # mesma divisão da validação cruzada da fase 1 (src/models/cv_kan.py)
     grupo, g, orig, pac, lr = grupos_de_pacientes(y, r, N_GRUPOS_HUANG)
     out = np.full((len(J), 3), np.nan)
+    if J_extra is not None:
+        g_ext = np.array([grupo[str(x).split("_")[0]] for x in r_extra])
+        out_ext = np.full((len(J_extra), 3), np.nan)
     for k in range(N_GRUPOS_HUANG):
         dentro = g == k
         fora = orig & ~dentro
         if not all(np.any(fora & (y == c) & np.isfinite(J).all(axis=1)) for c in "NLR"):
             print(f"  [aviso] grupo {k}: sem N, L ou R fora dele; usa o projetor de todos")
-            out[dentro] = proj_todos.escores(J[dentro])
-            continue
-        proj_k = ProjetorHuang().fit(J[fora], y[fora], pac[fora])
+            proj_k = proj_todos
+        else:
+            proj_k = ProjetorHuang().fit(J[fora], y[fora], pac[fora])
         out[dentro] = proj_k.escores(J[dentro])
+        if J_extra is not None and np.any(g_ext == k):
+            out_ext[g_ext == k] = proj_k.escores(J_extra[g_ext == k])
     pac_lr = ", ".join(f"{p}→{grupo[p]}" for p in lr)
     print(f"  {nome}: escores do treino fora da amostra em {N_GRUPOS_HUANG} grupos de pacientes "
           f"(L/R: {pac_lr})")
-    return out
+    return out if J_extra is None else (out, out_ext)
 
 
 def relatar_escores(S_in, S_oof, y_tr, S_te, y_te):
@@ -129,7 +141,8 @@ if USAR_HUANG:
     huang_sel  = ajustar_huang(J_train, y_train, r_train, "fase 1, 20 pacientes")
     huang_full = ajustar_huang(J_full,  y_full,  r_full,  "fase 2, 24 pacientes")
     S_train = escores_fora_da_amostra(J_train, y_train, r_train, huang_sel,  "fase 1")
-    S_full  = escores_fora_da_amostra(J_full,  y_full,  r_full,  huang_full, "fase 2")
+    S_full, S_cvo = escores_fora_da_amostra(J_full, y_full, r_full, huang_full, "fase 2",
+                                            J_extra=J_cvo, r_extra=r_cvo)
     S_test  = huang_full.escores(J_test)
     relatar_escores(huang_full.escores(J_full), S_full, y_full, S_test, y_test)
     X_val_h1   = np.hstack([X_val, huang_sel.escores(J_val)])      # validação da fase 1
@@ -137,6 +150,7 @@ if USAR_HUANG:
     X_full     = np.hstack([X_full,  S_full])
     X_val      = np.hstack([X_val,   huang_full.escores(J_val)])
     X_test     = np.hstack([X_test,  S_test])
+    X_cvo      = np.hstack([X_cvo,   S_cvo])
     print(f"  sem canal 1 (escores = mediana do treino): treino {np.mean(~np.isfinite(X_full[:, -1])):.1%}"
           f" | teste {np.mean(~np.isfinite(X_test[:, -1])):.1%}")
     np.savez("firmware/generated_headers/huang_proj.npz", W=huang_full.W, b=huang_full.b)
@@ -170,6 +184,7 @@ X_val_p1   = preencher_v1(X_val_h1, mediana_sel)
 X_full     = preencher_v1(X_full,  mediana_full)
 X_val      = preencher_v1(X_val,   mediana_full)
 X_test     = preencher_v1(X_test,  mediana_full)
+X_cvo      = preencher_v1(X_cvo,   mediana_full)    # igual às linhas do X_train (fase 2)
 
 encoder      = LabelEncoder().fit(sorted(set(y_full) | set(y_test)))
 class_names  = list(encoder.classes_)
@@ -239,6 +254,7 @@ lim_full = limites_corte(X_train_scaled)
 X_train_scaled = cortar(X_train_scaled, lim_full)
 X_val_scaled   = cortar(scaler.transform(X_val),  lim_full)
 X_test_scaled  = cortar(scaler.transform(X_test), lim_full)
+X_cvo_scaled   = cortar(scaler.transform(X_cvo),  lim_full)
 if lim_full is not None:      # vão para o scaler.h junto com média e desvio
     scaler.clip_lo_, scaler.clip_hi_ = lim_full
 y_train_enc, y_val_enc, y_test_enc = enc(y_full), enc(y_val), enc(y_test)
@@ -258,6 +274,10 @@ salvar("X_test",  X_test_scaled);  salvar("y_test",  y_test_enc)
 # Paciente de origem de cada linha (para diagnósticos por paciente)
 salvar("r_train", r_full); salvar("r_val", r_val); salvar("r_test", r_test)
 salvar("r_train_sel", r_train)
+# Avaliação da validação cruzada com a prevalência real (src/models/cv_kan.py)
+salvar("X_cvorig", X_cvo_scaled); salvar("y_cvorig", enc(y_cvo)); salvar("r_cvorig", r_cvo)
+print(f"cv_orig: {X_cvo_scaled.shape[0]} batimentos originais dos pacientes de treino do MIT-BIH | "
+      + " ".join(f"{c} {int(np.sum(y_cvo == c))}" for c in sorted(set(y_cvo))))
 # 1 = batimento com V1 real; 0 = features de V1 preenchidas com a mediana
 salvar("v1_train", v1_full); salvar("v1_val", v1_val); salvar("v1_test", v1_test)
 salvar("v1_train_sel", v1_train)
