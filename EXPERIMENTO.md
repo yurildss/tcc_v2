@@ -9,8 +9,25 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch e4-sem-202: o teste com e sem o registro 202 (E4 do plano do
+orientador).** Base: correcoes-consolidadas (5b7363b). Os registros 201 e 202
+são do mesmo paciente; na divisão de de Chazal et al. (2004), o 201 fica no
+treino (DS1) e o 202 no teste (DS2).
+
+O que muda: só o benchmark.py. Cada modelo é avaliado também sem os
+batimentos do 202, com as mesmas previsões (nada é treinado de novo para
+isso), e o log ganha a tabela "E4 — TESTE COM E SEM O REGISTRO 202" (AAMI
+sem marcapasso com Se e +P de S, V e F; AAMI com todos os registros; 8
+classes), salva em benchmark_resultados/e4_com_e_sem_202.csv. Nenhuma decisão
+depende do resultado.
+
+O run: disparo manual com rapido (só a 16-8 na fase 1, que escolhe a mesma
+KAN de 10 épocas; sem sementes) e final (CNN1D e LSTM no benchmark), para ter
+os cinco modelos da tabela do TCC. Conferência: as linhas "com 202" devem
+repetir a tabela principal (KAN 90,7 / 66,9; XGBoost 95,4 / 77,0; RF 93,8 /
+77,8; CNN1D 91,1 / 64,4; LSTM 83,1 / 51,1). Como o KAN e o XGBoost deram 100%
+de concordância entre Python e ESP32, as linhas "sem 202" valem também para
+a placa.
 
 ## Histórico
 

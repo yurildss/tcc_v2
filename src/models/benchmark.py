@@ -203,6 +203,7 @@ def main():
 
     results = {}
     results_aami = {}
+    results_sem202 = {}
     results_pac = {}
     linhas_pac_csv = []
 
@@ -243,6 +244,17 @@ def main():
         nomes = np.array(class_names)
         res_aami = avaliar_aami(nomes[np.asarray(y_true)], nomes[np.asarray(y_pred)], r_test)
         results_aami[nome] = res_aami
+
+        # E4 (plano do orientador): os registros 201 (treino, DS1) e 202
+        # (teste, DS2) são do mesmo paciente. Mesmas previsões, sem o 202.
+        if r_test is not None:
+            fora = np.array([str(x).split("_")[0] != "202" for x in r_test])
+            yt, yp = np.asarray(y_true)[fora], np.asarray(y_pred)[fora]
+            results_sem202[nome] = {
+                "aami": avaliar_aami(nomes[yt], nomes[yp], np.asarray(r_test)[fora]),
+                "acc8": accuracy_score(yt, yp) * 100,
+                "f1_8": f1_score(yt, yp, average='macro') * 100,
+                "n": int(fora.sum()), "n_202": int((~fora).sum())}
 
         # Por paciente: separa o paciente dominante de cada classe (ex.: 232 em S)
         if r_test is not None:
@@ -481,6 +493,38 @@ def main():
                 linhas_res.append({'modelo': nome, 'classe': c, **r})
         pd.DataFrame(linhas_res).round(2).to_csv(os.path.join(OUTPUT_DIR, "aami_dominante_vs_demais.csv"), index=False)
         pd.DataFrame(linhas_pac_csv).round(2).to_csv(os.path.join(OUTPUT_DIR, "aami_por_paciente.csv"), index=False)
+
+    # E4: com e sem o registro 202 (mesmo paciente do 201, que está no treino)
+    if results_sem202:
+        n202 = next(iter(results_sem202.values()))["n_202"]
+        print(f"\n{'=' * 104}\nE4 — TESTE COM E SEM O REGISTRO 202 ({n202} batimentos; 201 e 202 são do mesmo "
+              f"paciente)\n{'=' * 104}")
+        print(f"{'Modelo':<13}{'conjunto':<10}{'Acc':>6}{'F1-mac':>8}"
+              + "".join(f"{'Se ' + c:>7}{'+P ' + c:>7}" for c in ('S', 'V', 'F'))
+              + f"{'F1 todos':>10}{'Acc 8':>7}{'F1 8':>7}")
+        linhas_e4 = []
+        for nome, res in results_aami.items():
+            if nome not in results_sem202:
+                continue
+            s202 = results_sem202[nome]
+            for rot, aami, a8, f8 in (
+                    ("com 202", res, results[nome]['acc'], results[nome]['f1']),
+                    ("sem 202", s202["aami"], s202["acc8"], s202["f1_8"])):
+                r, t = aami.get('sem_marcapasso'), aami['todos']
+                if r is None:
+                    continue
+                print(f"{nome:<13}{rot:<10}{r['acc']:>6.1f}{r['macro_f1']:>8.1f}"
+                      + "".join(f"{r['classes'][c]['Se']:>7.1f}{r['classes'][c]['+P']:>7.1f}" for c in ('S', 'V', 'F'))
+                      + f"{t['macro_f1']:>10.1f}{a8:>7.1f}{f8:>7.1f}")
+                linha = {'modelo': nome, 'conjunto': rot, 'acc_aami_sem_mp': r['acc'],
+                         'macro_f1_aami_sem_mp': r['macro_f1'], 'macro_f1_aami_todos': t['macro_f1'],
+                         'acc_8': a8, 'macro_f1_8': f8}
+                for c in ('N', 'S', 'V', 'F'):
+                    for k in ('Se', '+P', 'F1'):
+                        linha[f"{k}_{c}"] = r['classes'][c][k]
+                linhas_e4.append(linha)
+        pd.DataFrame(linhas_e4).round(2).to_csv(os.path.join(OUTPUT_DIR, "e4_com_e_sem_202.csv"), index=False)
+        print("(AAMI sem marcapasso, exceto 'F1 todos' = AAMI com todos os registros; 'Acc 8' e 'F1 8' = 8 classes)")
 
     print(f"\n✅ Benchmark concluído com sucesso! Resultados salvos na pasta '{OUTPUT_DIR}/'.")
 
