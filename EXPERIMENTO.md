@@ -9,48 +9,54 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch calibracao-e-fan, run 1: calibração por paciente e FAN nos
-pacientes de treino (DS1), para conferir a tabela do orientador.** Base:
-correcoes-consolidadas (5b7363b) + o commit do orientador (a2dd842, pasta
-src/extensao). O DS2 não é usado neste run.
+**Branch calibracao-e-fan, run 2: calibração e FAN no DS2, uma única vez.**
+Depois do run 1 (no Histórico), que reproduziu a tabela do orientador pelo
+critério escrito antes (676072e). Autorizado pelo Yuri em 28/12/2026.
 
-O que muda em relação à correcoes-consolidadas:
-- Extração: entra o conjunto cv_orig (todos os batimentos originais dos 24
-  pacientes de treino do MIT-BIH, sem o corte do N), trazido da branch
-  kan-prevalencia-real (75a8cd1, só cache_features.py e pipeline_kan.py). Os
-  scripts de src/extensao leem X_cvorig.npy e a pasta cv_orig. Os outros
-  conjuntos saem iguais (em 47457037213 as impressões digitais da 16-8 na CV e
-  na fase 2 não mudaram).
-- run_pipeline.sh: EXTENSAO roda, depois da extração, "calibracao", "fan" e
-  "sinal --curva" (src/extensao/LEIA-ME.md, passos 1, 4 e 5, só DS1), com o
-  cache desligado (os scripts leem as pastas de CSV), e para ali
-  (EXTENSAO_SO=1). A fase 1, a KAN, o benchmark e o export não rodam e não
-  mudam.
+Regra (copiada do src/extensao/LEIA-ME.md, antes do teste):
 
-Tentativa 1 (0c8340b, run 52224540288): o job bateu no limite de 350 min
-com o Kaggle ainda rodando, e o log não voltou. A extração termina em ~55 min
-(como em 47457037213), então a extensão passou de 4 h 50. Causa provável:
-cada script abre 4 processos e cada KAN usa KAN_THREADS = 4 threads, ou seja,
-16 threads em 4 CPUs. Tentativa 2: cada processo da extensão usa 1 thread
-(KAN_THREADS, OMP e MKL = 1), cada script tem limite de tempo (calibracao 130
-min, fan 20, sinal 100) e os horários vão para o log. Nos dados sintéticos
-de teste, 1 ou 4 threads deram os mesmos números.
+> Opção principal: todas as camadas + memória, taxa 1e-3, 50 passos, 5
+> minutos. Foi escolhida nos pacientes de treino porque teve ganho próximo ao
+> das demais e a maior sensibilidade a V ausente na calibração. O DS2 será
+> usado uma vez, e as quatro opções serão relatadas. Medida principal:
+> diferença do F1 médio de N, S e V em relação à KAN sem calibração, com
+> intervalo de 95% por paciente. Medida secundária: sensibilidade a S e V nos
+> pacientes em que a classe apareceu somente depois da calibração.
 
-O que conferir: o passo 1 deve reproduzir a tabela de referência do LEIA-ME
-(F1 médio de N, S e V: 66,7 sem calibração; 82,9 em todas as camadas +
-memória; Se de V ausente 88 e 90), com pequenas diferenças entre
-computadores. Se bater, a regra do LEIA-ME entra neste arquivo num commit e
-o run 2 faz "calibracao --teste" uma única vez. Se a diferença for grande, o
-Yuri fala com o orientador antes do run 2.
-
-Critério de "bater", escrito antes do resultado (28/12/2026, com o Yuri de
-acordo): nas cinco opções, o F1 médio de N, S e V fica a até 2 pontos do
-LEIA-ME, e a Se de V ausente em "todas as camadas + memória" fica em 80% ou
-mais (referência 90%, 200 batimentos). Se bater, o run 2 roda
-"calibracao --teste" e "fan --teste" (passos 3 e 4 do LEIA-ME), cada um uma
-vez. Se não bater, o DS2 não é usado.
+O run: EXTENSAO = "calibracao --teste" e "fan --teste" (passos 3 e 4 do
+LEIA-ME; a FAN é exploratória e a configuração dela já está fixa). Sem
+"sinal". Cache desligado (a calibração lê a pasta de CSV do teste).
 
 ## Histórico
+
+- **Calibração por paciente e FAN no DS1 (run 1 do LEIA-ME do orientador)**
+  — branch calibracao-e-fan, base correcoes-consolidadas + a2dd842 + a
+  extração do cv_orig da kan-prevalencia-real. Tentativa 1 (0c8340b, run
+  52224540288): o job bateu no limite de 350 min sem o log voltar (4
+  processos x 4 threads em 4 CPUs). Tentativa 2 (3b4079c, run 52277745001,
+  119 min): 1 thread por processo e limite por script; extração 23 min
+  (cv_orig: 55.042 batimentos, N 38.230), calibracao 38 min, fan 0,6 min,
+  sinal --curva 23 min, sem AVISO de limite.
+  Calibração, DS1, 22 pacientes, 42.151 batimentos depois dos 5 minutos,
+  média de 3 sementes (entre parênteses, o LEIA-ME):
+
+  | Opção | Macro-F1 | F1 de N, S e V | Ganho [IC95] | Se V ausente | Se S ausente |
+  |---|---|---|---|---|---|
+  | Sem calibração | 51,4 (51,2) | 66,0 (66,7) | | 83 (88) | 23 (24) |
+  | Última camada | 81,7 (81,9) | 83,7 (84,1) | +17,7 [+7,1; +28,7] | 9 (39) | 0 (0) |
+  | Última camada + memória | 76,0 (76,0) | 80,2 (80,7) | +14,2 [+6,5; +20,8] | 62 (82) | 12 (10) |
+  | Todas as camadas | 84,5 (84,2) | 84,6 (84,3) | +18,6 [+9,0; +28,8] | 38 (62) | 4 (4) |
+  | Todas as camadas + memória | 82,3 (81,1) | 83,9 (82,9) | +17,9 [+9,8; +24,5] | 81 (90) | 11 (10) |
+
+  CRITÉRIO ATENDIDO: as cinco opções a até 1,0 ponto do LEIA-ME no F1 de N,
+  S e V; Se de V ausente em "todas + memória" = 81% (>= 80). A Se de V
+  ausente das opções sem memória mudou bem mais (última 9 contra 39; todas
+  38 contra 62): são 200 batimentos, 198 do registro 201, então ela oscila
+  muito entre computadores. A ordem não muda: com memória é sempre maior.
+  FAN, 66 features, 3 épocas: MLP 61,7 e FAN 65,9 (iguais ao LEIA-ME),
+  diferença +4,3 [+1,7; +7,9]. Sinal, F1 de N, S e V (LEIA-ME entre
+  parênteses): 1 época CNN 60,4 (61,0) x CNN-FAN 63,8 (64,1); 3 épocas 63,9
+  (63,6) x 65,3 (64,5); 5 épocas 61,9 (62,8) x 64,4 (64,8).
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
