@@ -34,6 +34,13 @@ computadores. Se bater, a regra do LEIA-ME entra neste arquivo num commit e
 o run 2 faz "calibracao --teste" uma única vez. Se a diferença for grande, o
 Yuri fala com o orientador antes do run 2.
 
+Critério de "bater", escrito antes do resultado (28/12/2026, com o Yuri de
+acordo): nas cinco opções, o F1 médio de N, S e V fica a até 2 pontos do
+LEIA-ME, e a Se de V ausente em "todas as camadas + memória" fica em 80% ou
+mais (referência 90%, 200 batimentos). Se bater, o run 2 roda
+"calibracao --teste" e "fan --teste" (passos 3 e 4 do LEIA-ME), cada um uma
+vez. Se não bater, o DS2 não é usado.
+
 ## Histórico
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
