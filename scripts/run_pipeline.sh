@@ -140,15 +140,24 @@ tempo "extração de features"
 
 if [ -n "${EXTENSAO}" ]; then
     echo "5.1/7 - Extensão (src/extensao): ${EXTENSAO}"
+    # Cada script abre 4 processos. Com KAN_THREADS=4 (o padrão) seriam 16
+    # threads em 4 CPUs, e o run 52224540288 passou de 5 h sem terminar. Aqui
+    # cada processo usa 1 thread. Cada script tem um limite de tempo, para o
+    # pipeline sempre terminar antes do limite do job e o log voltar.
+    declare -A LIMITE=([calibracao]=130 [fan]=20 [sinal]=100)
     for item in ${EXTENSAO}; do
         modulo="${item%%:*}"
         args=""
         if [ "${item}" != "${modulo}" ]; then args="${item#*:}"; args="${args//,/ }"; fi
+        lim="${LIMITE[$modulo]:-60}"
         echo "=================================================================="
-        echo "  python3 -m src.extensao.${modulo} ${args}"
+        echo "  $(date -u +%H:%M) UTC | python3 -m src.extensao.${modulo} ${args} | limite ${lim} min"
         echo "=================================================================="
         # shellcheck disable=SC2086
-        python3 -m "src.extensao.${modulo}" ${args}
+        KAN_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONUNBUFFERED=1 \
+            timeout -k 60 "${lim}m" python3 -m "src.extensao.${modulo}" ${args} \
+            || echo "AVISO: src.extensao.${modulo} ${args} parou com o código $? (124 = limite de ${lim} min)"
+        pkill -f "src.extensao.${modulo}" 2>/dev/null || true
         tempo "extensão ${modulo} ${args}"
     done
     if [ "${EXTENSAO_SO}" = "1" ]; then

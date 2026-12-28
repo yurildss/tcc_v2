@@ -27,6 +27,15 @@ O que muda em relação à correcoes-consolidadas:
   (EXTENSAO_SO=1). A fase 1, a KAN, o benchmark e o export não rodam e não
   mudam.
 
+Tentativa 1 (0c8340b, run 52224540288): o job bateu no limite de 350 min
+com o Kaggle ainda rodando, e o log não voltou. A extração termina em ~55 min
+(como em 47457037213), então a extensão passou de 4 h 50. Causa provável:
+cada script abre 4 processos e cada KAN usa KAN_THREADS = 4 threads, ou seja,
+16 threads em 4 CPUs. Tentativa 2: cada processo da extensão usa 1 thread
+(KAN_THREADS, OMP e MKL = 1), cada script tem limite de tempo (calibracao 130
+min, fan 20, sinal 100) e os horários vão para o log. Nos dados sintéticos
+de teste, 1 ou 4 threads deram os mesmos números.
+
 O que conferir: o passo 1 deve reproduzir a tabela de referência do LEIA-ME
 (F1 médio de N, S e V: 66,7 sem calibração; 82,9 em todas as camadas +
 memória; Se de V ausente 88 e 90), com pequenas diferenças entre
