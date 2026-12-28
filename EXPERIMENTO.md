@@ -9,25 +9,39 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch calibracao-e-fan, run 2: calibração e FAN no DS2, uma única vez.**
-Depois do run 1 (no Histórico), que reproduziu a tabela do orientador pelo
-critério escrito antes (676072e). Autorizado pelo Yuri em 28/12/2026.
-
-Regra (copiada do src/extensao/LEIA-ME.md, antes do teste):
-
-> Opção principal: todas as camadas + memória, taxa 1e-3, 50 passos, 5
-> minutos. Foi escolhida nos pacientes de treino porque teve ganho próximo ao
-> das demais e a maior sensibilidade a V ausente na calibração. O DS2 será
-> usado uma vez, e as quatro opções serão relatadas. Medida principal:
-> diferença do F1 médio de N, S e V em relação à KAN sem calibração, com
-> intervalo de 95% por paciente. Medida secundária: sensibilidade a S e V nos
-> pacientes em que a classe apareceu somente depois da calibração.
-
-O run: EXTENSAO = "calibracao --teste" e "fan --teste" (passos 3 e 4 do
-LEIA-ME; a FAN é exploratória e a configuração dela já está fixa). Sem
-"sinal". Cache desligado (a calibração lê a pasta de CSV do teste).
+Nenhum run em andamento. O DS2 da calibração e da FAN já foi usado (run 2,
+no Histórico) e não deve ser rodado de novo: o padrão de EXTENSAO no
+run_pipeline.sh voltou a vazio.
 
 ## Histórico
+
+- **Calibração por paciente e FAN no DS2 (run 2, uma única vez)** — branch
+  calibracao-e-fan, commit d7f69a8, run 52306831305 (67 min: extração 20,
+  calibracao --teste 13, fan --teste 0,3). Regra registrada antes, em
+  e2d0adc. DS2, 22 pacientes, 41.140 batimentos depois dos 5 minutos, média
+  de 3 sementes:
+
+  | Opção | Macro-F1 | F1 de N, S e V | Ganho [IC95 por paciente] | Se S ausente | Se V ausente |
+  |---|---|---|---|---|---|
+  | Sem calibração | 66,0 | 80,4 | | 70 | 100 |
+  | Última camada | 90,1 | 94,6 | +14,1 [-5,8; +18,8] | 0 | 44 |
+  | Última camada + memória | 78,0 | 90,3 | +9,8 [+4,1; +13,5] | 63 | 96 |
+  | Todas as camadas | 91,8 | 95,0 | +14,5 [+4,6; +18,1] | 32 | 96 |
+  | **Todas as camadas + memória (principal)** | **82,0** | **91,0** | **+10,5 [+4,0; +17,8]** | **70** | **96** |
+
+  Por classe, F1 da principal: N 98,4, S 78,0, V 96,6, F 55,1 (sem
+  calibração: 95,1, 56,0, 90,2, 22,8). S presente (5 pacientes, 1.250
+  batimentos): Se de 73 para 98. S ausente: 7 pacientes, 258 batimentos. V
+  ausente: 5 pacientes e só 9 batimentos, sem peso para conclusão.
+  Leitura pela regra: medida principal +10,5 pontos no F1 de N, S e V, com
+  o IC95 por paciente acima de zero. Medida secundária: a Se de S ausente
+  fica igual (70 contra 70); sem a memória ela cai (todas: 32; última: 0),
+  como no DS1. Sem memória o ganho em N, S e V é maior (+14,5), mas o
+  modelo esquece a classe que não apareceu nos 5 minutos.
+  FAN x MLP no DS2 (66 features, 3 épocas): MLP 65,2 / 81,6, FAN 64,6 / 79,7
+  (macro-F1 / F1 de N, S e V); diferença -0,7 [-2,7; +1,9] e -1,9 [-3,2;
+  -0,1]. A vantagem da FAN nos pacientes de treino (+4,3) não se repete no
+  teste.
 
 - **Calibração por paciente e FAN no DS1 (run 1 do LEIA-ME do orientador)**
   — branch calibracao-e-fan, base correcoes-consolidadas + a2dd842 + a
