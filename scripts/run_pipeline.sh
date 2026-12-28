@@ -84,9 +84,10 @@ DIAGNOSTICO="${DIAGNOSTICO:-auto}"
 #   quando as etapas 1-4 rodam; por isso o cache é desligado. EXTENSAO_SO=1
 #   para o pipeline depois deles (a KAN, o benchmark e o export não mudam
 #   nesta branch). EXTENSAO="" volta ao pipeline normal.
-#   Run 1: só os pacientes de treino (DS1); o DS2 (--teste) fica para depois
-#   da regra no EXPERIMENTO.md, como pede o src/extensao/LEIA-ME.md.
-EXTENSAO="${EXTENSAO-calibracao fan sinal:--curva}"
+#   Run 1 (3b4079c): só os pacientes de treino (DS1). Run 2: o DS2 (--teste),
+#   uma única vez, depois da regra no EXPERIMENTO.md (e2d0adc), como pede o
+#   src/extensao/LEIA-ME.md.
+EXTENSAO="${EXTENSAO-calibracao:--teste fan:--teste}"
 EXTENSAO_SO="${EXTENSAO_SO:-1}"
 if [ -n "${EXTENSAO}" ]; then
     export USAR_CACHE=0
