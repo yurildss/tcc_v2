@@ -9,36 +9,46 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch e1-divisao-batimento: os mesmos modelos e as mesmas 66 features com
-a divisão por batimento (E1 do plano do orientador, hipótese H1).** Base:
-correcoes-consolidadas (5b7363b). Regra escrita antes do run.
-
-H1: avaliar com pacientes repetidos (os mesmos pacientes no treino e no
-teste) superestima o desempenho de todos os modelos.
-
-O que muda (SPLIT_MODO=batimento, src/data/split.py): os batimentos dos 48
-registros vão para um conjunto só e são sorteados (semente 42) para treino e
-teste, classe por classe, com o MESMO número de batimentos de cada classe que
-a divisão por paciente põe no teste (e, portanto, no treino + validação). Um
-mesmo paciente fica nos dois lados; nenhum batimento fica. A validação é 15%
-dos batimentos de treino. O resto é igual à correcoes-consolidadas: SVDB só
-no treino, augment depois do split (nenhum sintético vem do teste), as 66
-features, os escores de Huang, o scaler, a KAN de referência (16-8, 10
-épocas, perda combinada; a fase 1 é pulada com SELECAO=fixa, porque a
-validação cruzada por paciente não faz sentido aqui) e os mesmos XGBoost,
-Random Forest, CNN1D e LSTM do benchmark. O cache das features ganha
-SPLIT_MODO na chave. Sem diagnósticos e sem sementes. O run é disparado à
-mão com final (CNN1D e LSTM).
-
-Regra: a H1 é considerada confirmada se, nos cinco modelos, o macro-F1 AAMI
-sem marcapasso na divisão por batimento for maior que na divisão por
-paciente (tabela principal: KAN 66,9; XGBoost 77,0; RF 77,8; CNN1D 64,4;
-LSTM 51,1). Se algum modelo não subir, a H1 fica "não confirmada para esse
-modelo". Relatar também a diferença de cada modelo, Se e +P de S, V e F, o
-AAMI com todos os registros e as 8 classes. Nenhuma escolha de modelo
-depende deste resultado.
+Nenhum run em andamento. O último (E1, divisão por batimento) está no
+Histórico.
 
 ## Histórico
+
+- **E1: os mesmos modelos com a divisão por batimento (H1)** — branch
+  e1-divisao-batimento, commit 8e78dae, run 52434852787 (disparo manual
+  final, 95 min; sem cache, chave nova; extração 44 min). Split conferido:
+  os 48 registros com batimentos no treino e no teste, nenhum batimento nos
+  dois; teste com 53.737 batimentos, o mesmo número por classe da divisão por
+  paciente; treino + validação = 55.042 originais do MIT-BIH, como o DS1.
+  KAN fixa (16-8, 10 épocas, perda combinada). AAMI sem marcapasso: 49.486
+  batimentos (na divisão por paciente são 49.346, porque aqui os batimentos
+  dos 4 registros de marcapasso que saem são outros).
+
+  | Modelo | Macro-F1 por paciente | por batimento | Diferença | Acc por batimento |
+  |---|---|---|---|---|
+  | KAN | 66,9 | 79,8 | +12,9 | 96,0 |
+  | XGBoost | 77,0 | 94,1 | +17,1 | 98,9 |
+  | Random Forest | 77,8 | 90,9 | +13,1 | 97,8 |
+  | CNN1D | 64,4 | 92,9 | +28,5 | 98,9 |
+  | LSTM | 51,1 | 84,9 | +33,8 | 96,6 |
+
+  Se / +P na divisão por batimento: KAN S 93,1/65,9, V 95,5/90,8, F
+  92,8/35,0; XGBoost S 96,5/88,5, V 98,7/95,1, F 89,9/85,5; RF S 96,5/74,4,
+  V 97,4/90,7, F 89,7/84,3; CNN1D S 93,1/95,3, V 97,8/95,5, F 88,4/75,2;
+  LSTM S 90,0/79,4, V 95,4/84,1, F 90,2/54,0.
+  AAMI com todos os registros, por paciente -> por batimento: KAN 71,1 ->
+  83,5; XGBoost 76,0 -> 95,2; RF 77,9 -> 92,5; CNN1D 67,8 -> 94,2; LSTM
+  50,2 -> 87,3. Oito classes (acurácia / macro-F1): KAN 75,0/42,6 ->
+  95,2/86,7; XGBoost 79,1/47,0 -> 98,7/95,8; RF 75,7/44,9 -> 96,5/92,5;
+  CNN1D 80,9/46,8 -> 98,7/95,2; LSTM 66,7/34,3 -> 95,3/87,5. Sensibilidade
+  de L e R por batimento: KAN 95,5 e 99,7; XGBoost 99,6 e 99,8 (por paciente,
+  L ~0% e R abaixo de 17% em todos).
+  REGRA: H1 CONFIRMADA nos cinco modelos (todos sobem, de 12,9 a 33,8
+  pontos). As redes que recebem as 66 features (CNN1D, LSTM) são as que mais
+  sobem; o KAN é o que menos sobe e, por batimento, fica abaixo dos outros
+  quatro (a perda orientada à sensibilidade segura a +P de S e F). L e R
+  quase perfeitos por batimento mostram que a falha deles é da avaliação
+  inter-paciente, não das features.
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
