@@ -9,8 +9,33 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch e2-simbolico: a conversão simbólica da KAN final, medida no
+computador (E2 do plano do orientador).** Base: correcoes-consolidadas
+(5b7363b). Leitura escrita antes do run.
+
+Pergunta: na v1, o KAN exportado com auto_symbolic() caiu para ~17% de
+acurácia no ESP32, mas lá as features (wavelet e FFT) também eram
+recalculadas na placa. Quanto da queda vem só da conversão simbólica?
+
+O que muda: src/analysis/e2_simbolico.py, depois do benchmark. A KAN de
+referência (16-8, 10 épocas; a fase 1 é pulada com SELECAO=fixa) é
+convertida com a mesma lógica de MultKAN.auto_symbolic() (biblioteca padrão
+do pykan, 29 funções, weight_simple 0,8, r2_threshold 0), sem retreinar,
+com as ativações de 500 batimentos de treino sorteados. Variantes:
+numérica, simbólica, podada (prune()) e podada + simbólica. Todas no
+computador, com as MESMAS 66 features do teste. Medidas: AAMI sem
+marcapasso (acurácia, macro-F1, Se/+P de S, V e F), 8 classes, concordância
+com a KAN numérica, logits não finitos e o R² das arestas. Nada vai para a
+placa e nada é escolhido.
+
+Leitura (antes do resultado): se a simbólica concordar com a numérica em
+menos de 50% dos batimentos, ou a acurácia AAMI cair para perto dos 17% da
+v1, a conversão sozinha explica a queda. Se concordar em mais de 90%, a
+queda da v1 vinha principalmente das features recalculadas na placa. Entre
+os dois, as duas causas contribuem. Ressalva: o modelo da v1 era outro (23
+features), então isto mede o efeito da conversão nesta KAN.
+
+Conferência: a variante numérica deve repetir 90,7 / 66,9.
 
 ## Histórico
 
