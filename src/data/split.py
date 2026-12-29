@@ -40,6 +40,16 @@ SPLIT_DIR      = "data/processed/split"
 
 SEED      = 42
 VAL_MODE  = os.environ.get("VAL_MODE", "pacientes")   # "pacientes" ou "batimentos"
+# SPLIT_MODO (E1 do plano do orientador, branch e1-divisao-batimento):
+#   "paciente" (padrão): a divisão DS1/DS2 acima.
+#   "batimento": os batimentos dos 48 registros vão para um conjunto só e são
+#     sorteados (SEED) para treino e teste, classe por classe, com o MESMO
+#     número de batimentos de cada classe que a divisão por paciente põe no
+#     treino e no teste. Um mesmo paciente fica nos dois lados. A validação é
+#     15% dos batimentos de treino (VAL_RATIO). A SVDB continua só no treino.
+#     Serve para medir quanto a divisão por batimento infla os números (H1).
+SPLIT_MODO = os.environ.get("SPLIT_MODO", "paciente")
+assert SPLIT_MODO in ("paciente", "batimento"), f"SPLIT_MODO inválido: {SPLIT_MODO}"
 VAL_RATIO = 0.15   # só no modo "batimentos": fração dos originais de treino por classe
 
 # Pacientes de validação (modo "pacientes"). Escolhidos para ter N, S (A) e V
@@ -123,7 +133,17 @@ def main():
             else:
                 desconhecidos.add(rec)
 
-        if VAL_MODE == "pacientes":
+        if SPLIT_MODO == "batimento":
+            # Mesmo nº de batimentos por classe no teste que a divisão por
+            # paciente, mas sorteados entre os 48 registros.
+            n_teste = len(test_files)
+            todos = sorted(train_files + test_files)
+            random.shuffle(todos)
+            test_files, train_files = sorted(todos[:n_teste]), sorted(todos[n_teste:])
+            random.shuffle(train_files)
+            n_val = round(len(train_files) * VAL_RATIO) if len(train_files) >= 2 else 0
+            val_files, train_files = train_files[:n_val], train_files[n_val:]
+        elif VAL_MODE == "pacientes":
             # Validação = pacientes inteiros, fora do treino
             val_files   = [f for f in train_files if record_of(f) in RECORDS_VAL]
             train_files = [f for f in train_files if record_of(f) not in RECORDS_VAL]
@@ -157,11 +177,26 @@ def main():
 
     # ------------------------------------------------------------------ checagens
     assert not desconhecidos, f"Registros fora de DS1/DS2/marcapasso: {sorted(desconhecidos)}"
-    assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
-    assert not (recs_vistos["val"] & recs_vistos["test"]),   "VAZAMENTO val/teste"
-    assert recs_vistos["val"] <= RECORDS_TRAIN
     assert not (RECORDS_EXTRA & (recs_vistos["val"] | recs_vistos["test"])), "Base extra fora do treino!"
-    if VAL_MODE == "pacientes":
+    if SPLIT_MODO == "batimento":
+        # Aqui os pacientes ficam nos dois lados de propósito; o que não pode
+        # é o mesmo ARQUIVO (batimento) em treino e teste.
+        arqs = {s: set() for s in ("train", "val", "test")}
+        for cls in classes:
+            for s, raiz in (("train", TRAIN_ORIG_DIR), ("val", os.path.join(SPLIT_DIR, "val")),
+                            ("test", os.path.join(SPLIT_DIR, "test"))):
+                d = os.path.join(raiz, cls)
+                if os.path.isdir(d):
+                    arqs[s] |= {(cls, f) for f in os.listdir(d)}
+        assert not (arqs["train"] & arqs["test"]) and not (arqs["val"] & arqs["test"]), \
+            "Mesmo batimento em treino e teste!"
+        comuns = (recs_vistos["train"] - RECORDS_EXTRA) & recs_vistos["test"]
+        print(f"[SPLIT_MODO=batimento] {len(comuns)} registros do MIT-BIH têm batimentos no treino e no teste")
+    else:
+        assert not (recs_vistos["train"] & recs_vistos["test"]), "VAZAMENTO treino/teste"
+        assert not (recs_vistos["val"] & recs_vistos["test"]),   "VAZAMENTO val/teste"
+        assert recs_vistos["val"] <= RECORDS_TRAIN
+    if SPLIT_MODO == "paciente" and VAL_MODE == "pacientes":
         assert not (recs_vistos["train"] & recs_vistos["val"]), "VAZAMENTO treino/validação"
         assert recs_vistos["val"] == set(RECORDS_VAL), f"Pacientes de validação: {recs_vistos['val']}"
 
@@ -170,7 +205,8 @@ def main():
 
     # ------------------------------------------------------------------ relatório
     print("=" * 60)
-    print("Split inter-paciente (DS1/DS2 + marcapassos)")
+    print("Split inter-paciente (DS1/DS2 + marcapassos)" if SPLIT_MODO == "paciente" else
+          "Split POR BATIMENTO (E1): mesmos números por classe, pacientes nos dois lados")
     print("=" * 60)
     recs_train_mit = sorted(recs_vistos['train'] - RECORDS_EXTRA)
     print(f"Registros treino ({len(recs_train_mit)}): {recs_train_mit}")
@@ -195,7 +231,8 @@ def main():
 
     if faltando:
         raise SystemExit(f"\nATENÇÃO: classes ausentes no treino ou no teste: {faltando}")
-    print("OK: nenhum registro compartilhado entre treino e teste.")
+    print("OK: nenhum registro compartilhado entre treino e teste." if SPLIT_MODO == "paciente" else
+          "OK: nenhum batimento compartilhado entre treino e teste (os pacientes são compartilhados, de propósito).")
 
 
 if __name__ == "__main__":

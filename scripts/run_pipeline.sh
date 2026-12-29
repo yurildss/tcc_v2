@@ -71,6 +71,18 @@ echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} F
 #     sempre. DIAGNOSTICO=1 desliga o cache e roda todos, inclusive huang_lr.
 #     DIAGNOSTICO=0 não roda nenhum.
 export FINAL="${FINAL:-0}"
+# SPLIT_MODO (E1 do plano do orientador; src/data/split.py): "batimento" sorteia
+#   os batimentos dos 48 registros para treino e teste com os mesmos números
+#   por classe da divisão por paciente. Nesta branch (e1-divisao-batimento) é
+#   o padrão; a fase 1 é pulada (SELECAO=fixa: a KAN de referência, 16-8 com
+#   10 épocas), sem diagnósticos e sem sementes. SPLIT_MODO=paciente volta ao
+#   pipeline da correcoes-consolidadas.
+export SPLIT_MODO="${SPLIT_MODO:-batimento}"
+if [ "${SPLIT_MODO}" = "batimento" ]; then
+    SELECAO="${SELECAO:-fixa}"
+    DIAGNOSTICO="${DIAGNOSTICO:-0}"
+    export SEMENTES="${SEMENTES:-0}"
+fi
 # SEMENTES: a fase 2 é refeita com cada semente e avaliada no teste (média e
 #   desvio do KAN, e comitês de 3 sementes seguidas). A semente 0 é o modelo
 #   principal, que só é lido. Cada semente a mais custa ~3 min (16-8, 10
@@ -152,6 +164,17 @@ rm -f firmware/generated_headers/kan_config.json
 if [ "${SELECAO}" = "cv" ]; then
     echo "6a/7 - FASE 1: escolha do KAN por validação cruzada (5 grupos de pacientes)"
     python3 -m src.models.cv_kan
+elif [ "${SELECAO}" = "fixa" ]; then
+    # A KAN que a fase 1 da correcoes-consolidadas escolheu (run 46732109344):
+    # 16-8, 10 épocas, perda combinada, sem comitê e sem ajuste dos logits.
+    echo "6a/7 - FASE 1 PULADA (SELECAO=fixa): a KAN de referência, 16-8 com 10 épocas"
+    python3 - <<'PY'
+from src.models.kan_config import CONFIG_PADRAO, salvar_config
+salvar_config({**CONFIG_PADRAO, "nome": "menor (16-8)", "hidden": [16, 8], "epocas": 10,
+               "selecao": "fixa: a KAN de referência da correcoes-consolidadas (E1)",
+               "comite": 1, "ajuste_logit_S": 0.0, "ajuste_logit_F": 0.0})
+print("kan_config.json: 'menor (16-8)', 10 épocas, sem comitê, sem ajuste")
+PY
 else
     echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
     python3 -m src.models.selecao_kan

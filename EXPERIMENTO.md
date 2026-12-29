@@ -9,8 +9,34 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch e1-divisao-batimento: os mesmos modelos e as mesmas 66 features com
+a divisão por batimento (E1 do plano do orientador, hipótese H1).** Base:
+correcoes-consolidadas (5b7363b). Regra escrita antes do run.
+
+H1: avaliar com pacientes repetidos (os mesmos pacientes no treino e no
+teste) superestima o desempenho de todos os modelos.
+
+O que muda (SPLIT_MODO=batimento, src/data/split.py): os batimentos dos 48
+registros vão para um conjunto só e são sorteados (semente 42) para treino e
+teste, classe por classe, com o MESMO número de batimentos de cada classe que
+a divisão por paciente põe no teste (e, portanto, no treino + validação). Um
+mesmo paciente fica nos dois lados; nenhum batimento fica. A validação é 15%
+dos batimentos de treino. O resto é igual à correcoes-consolidadas: SVDB só
+no treino, augment depois do split (nenhum sintético vem do teste), as 66
+features, os escores de Huang, o scaler, a KAN de referência (16-8, 10
+épocas, perda combinada; a fase 1 é pulada com SELECAO=fixa, porque a
+validação cruzada por paciente não faz sentido aqui) e os mesmos XGBoost,
+Random Forest, CNN1D e LSTM do benchmark. O cache das features ganha
+SPLIT_MODO na chave. Sem diagnósticos e sem sementes. O run é disparado à
+mão com final (CNN1D e LSTM).
+
+Regra: a H1 é considerada confirmada se, nos cinco modelos, o macro-F1 AAMI
+sem marcapasso na divisão por batimento for maior que na divisão por
+paciente (tabela principal: KAN 66,9; XGBoost 77,0; RF 77,8; CNN1D 64,4;
+LSTM 51,1). Se algum modelo não subir, a H1 fica "não confirmada para esse
+modelo". Relatar também a diferença de cada modelo, Se e +P de S, V e F, o
+AAMI com todos os registros e as 8 classes. Nenhuma escolha de modelo
+depende deste resultado.
 
 ## Histórico
 

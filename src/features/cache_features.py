@@ -53,7 +53,7 @@ ARQUIVOS_CHAVE = [
 # run_pipeline.sh e mudam entre as duas chamadas do augment de propósito).
 ENV_CHAVE = {
     "EXTRA_DB": "", "HARMONIZAR_BANDA": "0", "FRAC_EXTRA": "0.5",
-    "SVDB_MAX_N": "500", "VAL_MODE": "pacientes",
+    "SVDB_MAX_N": "500", "VAL_MODE": "pacientes", "SPLIT_MODO": "paciente",
     "RECORD_STATS_FILE": "data/processed/record_stats.json",
     "CANAL1_FILE": "data/processed/canal1_derivacao.json",
 }
