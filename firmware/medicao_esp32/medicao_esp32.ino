@@ -20,7 +20,8 @@
 // Actions) e são copiados para esta pasta. Passo a passo: README.md.
 // =============================================================================
 
-// 0 = base (sem modelo), 1 = KAN, 2 = XGBoost, 3 = Random Forest
+// 0 = base (sem modelo), 1 = KAN, 2 = XGBoost, 3 = Random Forest,
+// 4 = XGBoost pequeno (E3: xgboost_pequeno_model.h, do tamanho da KAN)
 #ifndef MODELO
 #define MODELO 1
 #endif
@@ -43,6 +44,11 @@
 #elif MODELO == 3
   #include "rf_model.h"
   const char* NOME_MODELO = "RandomForest";
+#elif MODELO == 4
+  // E3: o XGBoost reduzido ao tamanho da KAN (src/models/xgb_pequeno.py)
+  #include "xgboost_pequeno_model.h"
+  static_assert(XGB_N_FEATURES == NUM_FEATURES, "xgboost_pequeno_model.h e dataset.h têm números de features diferentes");
+  const char* NOME_MODELO = "XGBoost-pequeno";
 #else
   const char* NOME_MODELO = "base";
   // Sem modelo: o resultado depende da entrada para o compilador não apagar o

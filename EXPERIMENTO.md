@@ -9,8 +9,30 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-Nenhum run em andamento. O último (o rápido do teste completo) está no
-Histórico. O próximo commit que dispara um run reescreve esta seção.
+**Branch e3-xgboost-pequeno: um XGBoost do tamanho da KAN, escolhido pela
+validação cruzada e preparado para a placa (E3 do plano do orientador).**
+Base: correcoes-consolidadas (5b7363b). Regra escrita antes do run.
+
+Pergunta: o XGBoost do benchmark ganha da KAN, mas ocupa 362,6 KB de flash no
+ESP32 contra 59,6 KB da KAN. Com o mesmo orçamento de flash, quanto sobra da
+vantagem?
+
+O que muda: src/models/xgb_pequeno.py, depois do benchmark. Grade de
+profundidade {2, 3, 4, 5, 6} x rounds {5, 10, 15, 20, 25, 30, 40, 50, 60, 80,
+100}, com os outros hiperparâmetros do benchmark. Validação cruzada: a mesma
+da fase 1 da KAN (5 grupos de pacientes, avaliação nos originais do MIT-BIH
+do X_train, AAMI sem marcapasso, macro-F1 de N, S, V e F). Flash estimada:
+o header de cada candidata (mesmo gerador do export) compilado com g++ -Os,
+na proporção do XGBoost do benchmark (362,6 KB na placa). A KAN é a de
+referência (SELECAO=fixa). O export gera xgboost_pequeno_model.h e põe as
+previsões dele no teste_completo.npz; os sketches ganham o MODELO 4.
+
+Regra: entre as candidatas com flash estimada <= 59,6 KB, a de maior
+macro-F1 na validação cruzada; entre as que ficam a até 0,5 ponto dela, a de
+menor flash estimada. O teste é só registro. A flash de verdade e a
+fidelidade saem na placa (medicao_esp32 e teste_serial_esp32, MODELO 4),
+feitas pelo Yuri. Se a flash medida passar de 59,6 KB, isso é relatado como
+está; não se escolhe de novo.
 
 ## Histórico
 

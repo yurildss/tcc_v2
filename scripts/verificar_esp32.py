@@ -213,6 +213,8 @@ def main():
         modelo, prever = ler_kan(os.path.join(a.headers, "kan_model.h")), prever_kan
     elif nome == "XGBoost":
         modelo, prever = ler_xgboost(os.path.join(a.headers, "xgboost_model.h")), prever_xgboost
+    elif nome == "XGBoost-pequeno":   # E3
+        modelo, prever = ler_xgboost(os.path.join(a.headers, "xgboost_pequeno_model.h")), prever_xgboost
     else:
         print("Sem referência por amostra para este modelo (só a acurácia).")
         if resumo:
@@ -223,7 +225,7 @@ def main():
     acc_ref = 100.0 * np.mean(ref == y[idx])
     conc = 100.0 * np.mean(ref == esp)
     print(f"Acurácia da referência no PC (Python): {acc_ref:.2f}%")
-    if nome == "XGBoost":
+    if nome in ("XGBoost", "XGBoost-pequeno"):
         ref64 = np.array([prever_xgboost(modelo, X[i], np.float64) for i in idx])
         print(f"  (com a soma das árvores em float64: {100.0 * np.mean(ref64 == y[idx]):.2f}%; "
               f"{int(np.sum(ref64 != ref))} amostra(s) mudam só pela precisão da soma)")

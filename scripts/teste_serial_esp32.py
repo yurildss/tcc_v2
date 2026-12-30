@@ -165,7 +165,7 @@ def main():
     print(relatorio_aami(f"{modelo} (ESP32)", res))
     print(f"8 classes: acurácia {100.0 * np.mean(p == yy):.2f}% | macro-F1 {f1_macro(yy, p, len(classes)):.2f}%")
 
-    chave = {"KAN": "pred_kan", "XGBoost": "pred_xgb"}.get(modelo)
+    chave = {"KAN": "pred_kan", "XGBoost": "pred_xgb", "XGBoost-pequeno": "pred_xgb_pequeno"}.get(modelo)
     if chave in d:
         py = d[chave].astype(np.int64)[idx]
         dif = np.flatnonzero(py != p)

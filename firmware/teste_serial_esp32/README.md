@@ -45,3 +45,13 @@ Depois, regrave a placa com `MODELO 2` e rode de novo para o XGBoost.
 - **Tempo de inferência na placa:** média, mínimo e máximo no teste inteiro.
 
 Guarde a saída inteira e o CSV; eles são a evidência para o texto.
+
+## E3: o XGBoost do tamanho da KAN (MODELO 4)
+
+Use o `teste_completo.npz` e o `xgboost_pequeno_model.h` do run da branch `e3-xgboost-pequeno` (o `.npz` desse run traz as previsões do Python para ele, em `pred_xgb_pequeno`). Copie o header para esta pasta, grave com `#define MODELO 4` e rode o mesmo comando:
+
+```
+python3 scripts/teste_serial_esp32.py --porta COM5 --dados caminho/teste_completo.npz
+```
+
+As previsões vão para `previsoes_esp32_xgboost-pequeno.csv`. A concordância ESP32 x Python e o tempo por batimento saem como para os outros modelos.

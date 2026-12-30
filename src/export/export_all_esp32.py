@@ -139,16 +139,12 @@ def _cf(v):
     return t + "f"
 
 
-def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
-    titulo("Exportando XGBoost (árvores em if/else)")
-    booster = xgb_model.get_booster()
-    trees   = booster.get_dump(dump_format="text")
-    n_cls   = int(xgb_model.n_classes_)
-    n_feat  = int(xgb_model.n_features_in_)
-    n_rounds = len(trees) // n_cls
-    parsed  = [_parse_arvore(t) for t in trees]
-    base    = _base_scores(booster, n_cls)
-    print(f"  {len(trees)} árvores | {n_cls} classes | {n_rounds} rounds")
+def texto_header_xgboost(booster, n_cls, n_feat, guarda="XGBOOST_MODEL_H", nome="xgboost_model.h"):
+    """Texto do header C++ (árvores em if/else) e as árvores lidas, para o
+    espelho em Python. Usado pelo export e pelo E3 (src/models/xgb_pequeno.py)."""
+    trees  = booster.get_dump(dump_format="text")
+    parsed = [_parse_arvore(t) for t in trees]
+    base   = _base_scores(booster, n_cls)
 
     def emitir(nodes, nid=0, ind=4):
         n = nodes.get(nid)
@@ -161,8 +157,8 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
         return (f"{sp}if (input[{feat}] < {_cf(thr)}) {{\n" + emitir(nodes, yes, ind + 2)
                 + f"{sp}}} else {{\n" + emitir(nodes, no, ind + 2) + f"{sp}}}\n")
 
-    L = ["// xgboost_model.h — gerado por src/export/export_all_esp32.py",
-         "#ifndef XGBOOST_MODEL_H", "#define XGBOOST_MODEL_H", "",
+    L = [f"// {nome} — gerado por src/export/export_all_esp32.py",
+         f"#ifndef {guarda}", f"#define {guarda}", "",
          f"#define XGB_N_CLASSES  {n_cls}", f"#define XGB_N_FEATURES {n_feat}", ""]
     for t, nodes in enumerate(parsed):
         L += [f"static float xgb_tree_{t}(const float* input) {{", emitir(nodes).rstrip("\n"), "}", ""]
@@ -174,9 +170,20 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
     L += ["    int best = 0;",
           f"    for (int i = 1; i < {n_cls}; i++) if (scores[i] > scores[best]) best = i;",
           "    return best;   // argmax dos scores = argmax do softmax", "}", "",
-          "#endif // XGBOOST_MODEL_H", ""]
+          f"#endif // {guarda}", ""]
+    return "\n".join(L), parsed, base
+
+
+def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras, guarda="XGBOOST_MODEL_H",
+                     rotulo="XGBoost"):
+    titulo(f"Exportando {rotulo} (árvores em if/else)")
+    booster = xgb_model.get_booster()
+    n_cls   = int(xgb_model.n_classes_)
+    n_feat  = int(xgb_model.n_features_in_)
+    texto, parsed, base = texto_header_xgboost(booster, n_cls, n_feat, guarda, os.path.basename(output_path))
+    print(f"  {len(parsed)} árvores | {n_cls} classes | {len(parsed) // n_cls} rounds")
     with open(output_path, "w") as f:
-        f.write("\n".join(L))
+        f.write(texto)
     print(f"  Salvo em {output_path} ({os.path.getsize(output_path) / 1024:.1f} KB)")
 
     # Espelho do C++ em Python: mesma soma de árvores + argmax
@@ -187,7 +194,7 @@ def exportar_xgboost(xgb_model, output_path, X_amostras, y_amostras):
         for t, nodes in enumerate(parsed):
             s[t % n_cls] += _avaliar_arvore(nodes, x)
         y_es.append(int(np.argmax(s)))
-    verificar("XGBoost", y_amostras, y_py, y_es)
+    verificar(rotulo, y_amostras, y_py, y_es)
 
 
 # =============================================================================
@@ -206,6 +213,9 @@ def salvar_teste_completo(model, class_names, X_test, y_test):
         extra["pred_xgb"] = joblib.load(os.path.join(BENCH_DIR, "xgboost.pkl")).predict(X_test).astype(np.int16)
     except Exception as e:
         print(f"  AVISO: previsões do XGBoost não salvas ({type(e).__name__}: {e})")
+    if os.path.exists(os.path.join(BENCH_DIR, "xgboost_pequeno.pkl")):   # E3
+        extra["pred_xgb_pequeno"] = joblib.load(os.path.join(BENCH_DIR, "xgboost_pequeno.pkl")).predict(
+            X_test).astype(np.int16)
     caminho = os.path.join(HEADERS_DIR, "teste_completo.npz")
     np.savez_compressed(caminho, X=X_test.astype(np.float32), y=y_test.astype(np.int16), r=r_test,
                         classes=np.array(class_names), pred_kan=pred_kan.astype(np.int16), **extra)
@@ -244,8 +254,14 @@ def main():
          lambda m: exportar_random_forest(m, encoder, os.path.join(HEADERS_DIR, "rf_model.h"), X_ds, y_ds)),
         ("XGBoost", "xgboost.pkl",
          lambda m: exportar_xgboost(m, os.path.join(HEADERS_DIR, "xgboost_model.h"), X_ds, y_ds)),
+        # E3: o XGBoost reduzido ao tamanho da KAN (src/models/xgb_pequeno.py), se existir
+        ("XGBoost-pequeno", "xgboost_pequeno.pkl",
+         lambda m: exportar_xgboost(m, os.path.join(HEADERS_DIR, "xgboost_pequeno_model.h"), X_ds, y_ds,
+                                    guarda="XGBOOST_PEQUENO_MODEL_H", rotulo="XGBoost pequeno (E3)")),
     ]:
         caminho = os.path.join(BENCH_DIR, arquivo)
+        if nome == "XGBoost-pequeno" and not os.path.exists(caminho):
+            continue
         try:
             fn(joblib.load(caminho))
         except Exception as e:
@@ -261,7 +277,8 @@ def main():
     # ---- Resumo
     titulo("Resumo — tamanho dos headers (flash do ESP32)")
     for nome, arq in [("KAN", "kan_model.h"), ("RandomForest", "rf_model.h"),
-                      ("XGBoost", "xgboost_model.h"), ("scaler", "scaler.h"), ("dataset", "dataset.h")]:
+                      ("XGBoost", "xgboost_model.h"), ("XGBoost peq.", "xgboost_pequeno_model.h"),
+                      ("scaler", "scaler.h"), ("dataset", "dataset.h")]:
         p = os.path.join(HEADERS_DIR, arq)
         if os.path.exists(p):
             kb = os.path.getsize(p) / 1024

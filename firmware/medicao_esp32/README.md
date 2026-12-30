@@ -85,3 +85,11 @@ A linha `RESUMO,...` no fim de cada saída já traz acurácia, tempos, tamanho d
 - A acurácia nessas 400 amostras não é o resultado do TCC. As classes estão balanceadas, 50 de cada, e elas servem só para conferir a fidelidade. Os números do TCC continuam sendo os do teste completo.
 - O tempo inclui ler os pesos da flash (com cache). O máximo pega interrupções e falhas de cache; para o texto, o mais representativo é o tempo médio.
 - Nenhum modelo usa heap: os pesos ficam na flash, e os buffers são globais.
+
+## E3: o XGBoost do tamanho da KAN (MODELO 4)
+
+O run da branch `e3-xgboost-pequeno` gera também o `xgboost_pequeno_model.h`: um XGBoost reduzido para caber no orçamento da KAN, escolhido pela validação cruzada por paciente (`src/models/xgb_pequeno.py`). Para medir:
+
+1. Baixe o artefato `kaggle-output` desse run e copie desta vez **todos** os headers dele para esta pasta: `dataset.h`, `kan_model.h`, `xgboost_model.h` e `xgboost_pequeno_model.h`. Use o `dataset.h` do mesmo run.
+2. Grave e salve a saída de `MODELO 0` (base) e `MODELO 4` (XGBoost pequeno), com as mesmas opções da IDE de antes (Huge APP, 240 MHz). Anote as linhas `Sketch uses ...` e `Global variables use ...` das duas compilações. A flash do modelo é a diferença entre elas; a estimativa do pipeline está no log do run.
+3. Confira a fidelidade: `python3 scripts/verificar_esp32.py --log saida_xgboost_pequeno.txt`.

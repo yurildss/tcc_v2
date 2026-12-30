@@ -71,6 +71,18 @@ echo "Experimento: EXTRA_DB='${EXTRA_DB}' HARMONIZAR_BANDA=${HARMONIZAR_BANDA} F
 #     sempre. DIAGNOSTICO=1 desliga o cache e roda todos, inclusive huang_lr.
 #     DIAGNOSTICO=0 não roda nenhum.
 export FINAL="${FINAL:-0}"
+# E3 (plano do orientador; branch e3-xgboost-pequeno): depois do benchmark, um
+#   XGBoost reduzido ao orçamento de flash da KAN é escolhido pela validação
+#   cruzada por paciente (src/models/xgb_pequeno.py) e exportado junto com os
+#   outros (xgboost_pequeno_model.h). Nesta branch é o padrão; a fase 1 é
+#   pulada (SELECAO=fixa: a KAN de referência, 16-8 com 10 épocas), sem
+#   diagnósticos e sem sementes. E3=0 volta ao pipeline da correcoes-consolidadas.
+export E3="${E3:-1}"
+if [ "${E3}" = "1" ]; then
+    SELECAO="${SELECAO:-fixa}"
+    DIAGNOSTICO="${DIAGNOSTICO:-0}"
+    export SEMENTES="${SEMENTES:-0}"
+fi
 # SEMENTES: a fase 2 é refeita com cada semente e avaliada no teste (média e
 #   desvio do KAN, e comitês de 3 sementes seguidas). A semente 0 é o modelo
 #   principal, que só é lido. Cada semente a mais custa ~3 min (16-8, 10
@@ -152,6 +164,17 @@ rm -f firmware/generated_headers/kan_config.json
 if [ "${SELECAO}" = "cv" ]; then
     echo "6a/7 - FASE 1: escolha do KAN por validação cruzada (5 grupos de pacientes)"
     python3 -m src.models.cv_kan
+elif [ "${SELECAO}" = "fixa" ]; then
+    # A KAN que a fase 1 da correcoes-consolidadas escolheu (run 46732109344):
+    # 16-8, 10 épocas, perda combinada, sem comitê e sem ajuste dos logits.
+    echo "6a/7 - FASE 1 PULADA (SELECAO=fixa): a KAN de referência, 16-8 com 10 épocas"
+    python3 - <<'PY'
+from src.models.kan_config import CONFIG_PADRAO, salvar_config
+salvar_config({**CONFIG_PADRAO, "nome": "menor (16-8)", "hidden": [16, 8], "epocas": 10,
+               "selecao": "fixa: a KAN de referência da correcoes-consolidadas",
+               "comite": 1, "ajuste_logit_S": 0.0, "ajuste_logit_F": 0.0})
+print("kan_config.json: 'menor (16-8)', 10 épocas, sem comitê, sem ajuste")
+PY
 else
     echo "6a/7 - FASE 1: escolha da configuração do KAN (validação em 4 pacientes)"
     python3 -m src.models.selecao_kan
@@ -167,6 +190,14 @@ echo "6.5/7 - Treinar e Avaliar Benchmark (RF, XGBoost; CNN1D e LSTM com BENCH_D
 echo "=================================================="
 python3 -m src.models.benchmark
 tempo "benchmark"
+
+if [ "${E3}" = "1" ]; then
+    echo "=================================================="
+    echo "6.55/7 - E3: XGBoost do tamanho da KAN (validação cruzada por paciente)"
+    echo "=================================================="
+    python3 -m src.models.xgb_pequeno
+    tempo "E3 (XGBoost pequeno)"
+fi
 
 echo "6.6/7 - Variação do KAN entre sementes (SEMENTES=${SEMENTES})"
 python3 -m src.models.sementes_kan

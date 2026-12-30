@@ -17,7 +17,7 @@
 // Um modelo por compilação (MODELO abaixo). Passo a passo: README.md.
 // =============================================================================
 
-// 1 = KAN, 2 = XGBoost
+// 1 = KAN, 2 = XGBoost, 4 = XGBoost pequeno (E3, xgboost_pequeno_model.h)
 #ifndef MODELO
 #define MODELO 1
 #endif
@@ -33,8 +33,12 @@
   #include "xgboost_model.h"
   #define N_FEAT XGB_N_FEATURES
   const char* NOME_MODELO = "XGBoost";
+#elif MODELO == 4
+  #include "xgboost_pequeno_model.h"
+  #define N_FEAT XGB_N_FEATURES
+  const char* NOME_MODELO = "XGBoost-pequeno";
 #else
-  #error "MODELO deve ser 1 (KAN) ou 2 (XGBoost)"
+  #error "MODELO deve ser 1 (KAN), 2 (XGBoost) ou 4 (XGBoost pequeno)"
 #endif
 
 static float   lote[MAX_LOTE][N_FEAT];
