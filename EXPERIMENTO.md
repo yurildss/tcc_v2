@@ -9,35 +9,39 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch e2-simbolico: a conversão simbólica da KAN final, medida no
-computador (E2 do plano do orientador).** Base: correcoes-consolidadas
-(5b7363b). Leitura escrita antes do run.
-
-Pergunta: na v1, o KAN exportado com auto_symbolic() caiu para ~17% de
-acurácia no ESP32, mas lá as features (wavelet e FFT) também eram
-recalculadas na placa. Quanto da queda vem só da conversão simbólica?
-
-O que muda: src/analysis/e2_simbolico.py, depois do benchmark. A KAN de
-referência (16-8, 10 épocas; a fase 1 é pulada com SELECAO=fixa) é
-convertida com a mesma lógica de MultKAN.auto_symbolic() (biblioteca padrão
-do pykan, 29 funções, weight_simple 0,8, r2_threshold 0), sem retreinar,
-com as ativações de 500 batimentos de treino sorteados. Variantes:
-numérica, simbólica, podada (prune()) e podada + simbólica. Todas no
-computador, com as MESMAS 66 features do teste. Medidas: AAMI sem
-marcapasso (acurácia, macro-F1, Se/+P de S, V e F), 8 classes, concordância
-com a KAN numérica, logits não finitos e o R² das arestas. Nada vai para a
-placa e nada é escolhido.
-
-Leitura (antes do resultado): se a simbólica concordar com a numérica em
-menos de 50% dos batimentos, ou a acurácia AAMI cair para perto dos 17% da
-v1, a conversão sozinha explica a queda. Se concordar em mais de 90%, a
-queda da v1 vinha principalmente das features recalculadas na placa. Entre
-os dois, as duas causas contribuem. Ressalva: o modelo da v1 era outro (23
-features), então isto mede o efeito da conversão nesta KAN.
-
-Conferência: a variante numérica deve repetir 90,7 / 66,9.
+Nenhum run em andamento. O último (E2, conversão simbólica) está no
+Histórico.
 
 ## Histórico
+
+- **E2: a conversão simbólica da KAN final, no computador** — branch
+  e2-simbolico, commit e50a23c, run 52624474793 (2 h 28 min; cache lido; o
+  E2 levou 133 min: simbólica 100 min, podada + simbólica 33 min, em 4
+  processos). KAN de referência 16-8, 10 épocas; mesmas 66 features do
+  teste; ajuste em 500 batimentos de treino; nada retreinado.
+
+  | Variante | Acc AAMI | Macro-F1 AAMI | Se S | Se V | Se F | Acc 8 | F1 8 | Concordância |
+  |---|---|---|---|---|---|---|---|---|
+  | Numérica | 90,7 | 66,9 | 81,2 | 91,9 | 80,4 | 75,0 | 42,6 | 100% |
+  | Simbólica | 89,4 | 37,4 | 1,0 | 40,9 | 0,0 | 68,4 | 17,3 | 75,0% |
+  | Podada (prune) | 47,5 | 42,4 | 95,7 | 73,8 | 88,1 | 25,0 | 25,5 | 31,5% |
+  | Podada + simbólica | 87,6 | 24,8 | 4,0 | 0,2 | 0,0 | 7,8 | 2,5 | 0,4% |
+
+  (AAMI sem marcapasso; 8 classes; concordância = previsões iguais às da KAN
+  numérica nos 53.737 batimentos.) Nenhum logit não finito.
+  Por quê: com a biblioteca padrão e weight_simple 0,8, o auto_symbolic()
+  troca 891 das 1.248 arestas pela função 0 (71%); o R² mediano é 0 nas
+  camadas 0 e 1 e 0,944 na última. Depois a rede manda quase tudo para N
+  (ou para L e R, por isso a acurácia AAMI continua alta enquanto a de 8
+  classes cai). O prune() com os limiares padrão tira 863 arestas (69%) e,
+  sem retreino, já derruba o modelo sozinho.
+  Leitura (a regra escrita antes): só a simbólica concorda em 75% (entre 50
+  e 90%: as duas causas podem contribuir). Com prune() + auto_symbolic(), que
+  é o que o export antigo descreve ("sem prune() nem auto_symbolic(), que
+  derrubavam a acurácia"), a concordância cai para 0,4% e a acurácia de 8
+  classes para 7,8%, abaixo dos 17% da v1: a conversão sozinha basta para
+  explicar a queda, sem as features recalculadas na placa. Isto mede esta
+  KAN; o modelo da v1 era outro (23 features).
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
