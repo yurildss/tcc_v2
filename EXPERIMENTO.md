@@ -9,32 +9,39 @@ Obs.: um push que muda SÓ arquivos .md não dispara o Kaggle (paths-ignore).
 
 ## Run atual
 
-**Branch e3-xgboost-pequeno: um XGBoost do tamanho da KAN, escolhido pela
-validação cruzada e preparado para a placa (E3 do plano do orientador).**
-Base: correcoes-consolidadas (5b7363b). Regra escrita antes do run.
-
-Pergunta: o XGBoost do benchmark ganha da KAN, mas ocupa 362,6 KB de flash no
-ESP32 contra 59,6 KB da KAN. Com o mesmo orçamento de flash, quanto sobra da
-vantagem?
-
-O que muda: src/models/xgb_pequeno.py, depois do benchmark. Grade de
-profundidade {2, 3, 4, 5, 6} x rounds {5, 10, 15, 20, 25, 30, 40, 50, 60, 80,
-100}, com os outros hiperparâmetros do benchmark. Validação cruzada: a mesma
-da fase 1 da KAN (5 grupos de pacientes, avaliação nos originais do MIT-BIH
-do X_train, AAMI sem marcapasso, macro-F1 de N, S, V e F). Flash estimada:
-o header de cada candidata (mesmo gerador do export) compilado com g++ -Os,
-na proporção do XGBoost do benchmark (362,6 KB na placa). A KAN é a de
-referência (SELECAO=fixa). O export gera xgboost_pequeno_model.h e põe as
-previsões dele no teste_completo.npz; os sketches ganham o MODELO 4.
-
-Regra: entre as candidatas com flash estimada <= 59,6 KB, a de maior
-macro-F1 na validação cruzada; entre as que ficam a até 0,5 ponto dela, a de
-menor flash estimada. O teste é só registro. A flash de verdade e a
-fidelidade saem na placa (medicao_esp32 e teste_serial_esp32, MODELO 4),
-feitas pelo Yuri. Se a flash medida passar de 59,6 KB, isso é relatado como
-está; não se escolhe de novo.
+Nenhum run em andamento. Falta a medição do E3 na placa (Yuri): MODELO 0 e
+4 no medicao_esp32 e MODELO 4 no teste_serial_esp32, com os headers e o
+teste_completo.npz do artefato 18213849795 (run 52687034122).
 
 ## Histórico
+
+- **E3: XGBoost do tamanho da KAN** — branch e3-xgboost-pequeno, commit
+  947a7c4, run 52687034122 (15 min; cache lido; o E3 levou 4 min). KAN de
+  referência (SELECAO=fixa). Referência de tamanho: o XGBoost do benchmark,
+  800 árvores e 26.060 nós, 416,0 KB em x86 -Os para 362,6 KB na placa.
+  Validação cruzada (mesma da fase 1 da KAN, 21.812 originais): o XGBoost do
+  benchmark dá 57,7% (a KAN dava 58,8%). As melhores que cabem em 59,6 KB:
+  prof. 3 com 5 rounds 68,9% (8,5 KB), prof. 3 com 10 e 15 rounds 68,4%
+  (16,9 e 25,0 KB), prof. 2 com 20 rounds 66,6% (16,3 KB). Na validação
+  cruzada, as árvores rasas acham mais F (o F vem quase todo do 208).
+  REGRA: escolhida prof. 3, 5 rounds (40 árvores, 592 nós), flash estimada
+  8,5 KB, 68,9% na validação cruzada. Header de 30,8 KB de texto;
+  concordância 100% com o espelho em Python nas 400 amostras do dataset.h.
+  Teste (só registro), AAMI sem marcapasso:
+
+  | Modelo | Flash | Acc | Macro-F1 | S Se/+P | V Se/+P | F Se/+P | AAMI todos | 8 classes |
+  |---|---|---|---|---|---|---|---|---|
+  | KAN | 59,6 KB (placa) | 90,7 | 66,9 | 81,2/46,2 | 91,9/87,4 | 80,4/14,3 | 71,1 | 75,0 / 42,6 |
+  | XGBoost pequeno | 8,5 KB (est.) | 87,6 | 66,9 | 95,6/26,9 | 91,7/81,0 | 69,6/35,1 | 64,9 | 67,8 / 44,3 |
+  | XGBoost do benchmark | 362,6 KB (placa) | 95,4 | 77,0 | 87,3/56,5 | 97,4/93,6 | 77,3/33,4 | 76,0 | 79,1 / 47,0 |
+
+  Leitura: no orçamento da KAN, o XGBoost escolhido pela validação cruzada
+  empata com ela no macro-F1 do teste (66,9 x 66,9), com acurácia menor e
+  muito mais alarmes falsos de S; a KAN fica à frente no AAMI com todos os
+  registros (71,1 x 64,9) e na acurácia de 8 classes. De novo a validação
+  cruzada e o teste discordam: o XGBoost do benchmark é o pior na validação
+  cruzada (57,7) e o melhor no teste. Falta medir a flash, o tempo e a
+  fidelidade na placa.
 
 - **Medição no ESP32 (placa real, feita pelo Yuri em 2-3/12/2026)** — ESP32-D0WD-V3
   (rev 3.1), 240 MHz, flash de 4 MB, Arduino IDE 1.8.19, partição Huge APP;
